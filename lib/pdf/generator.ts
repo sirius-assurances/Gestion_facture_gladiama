@@ -270,5 +270,6 @@ export async function generateInvoiceDocument(data: InvoicePdfData) {
 
 export async function downloadInvoicePdf(data: InvoicePdfData) {
   const doc = await generateInvoiceDocument(data);
-  doc.save(`facture-${data.invoiceNumber.replace(/[^a-z0-9]/gi, "-")}.pdf`);
+  const fileName = `Facture_${data.invoiceNumber.replace(/[^a-z0-9]/gi, "_")}_${data.clientName.replace(/\s+/g, "_")}.pdf`;
+  doc.save(fileName);
 }

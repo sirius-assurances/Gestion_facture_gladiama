@@ -174,7 +174,8 @@ export default function InvoiceDetailsPage() {
     setPdfPending(true);
     try {
       const blob = await (await fetch(await getPdfUrl())).blob();
-      saveBlob(blob, `facture-${invoice.number.replace(/[^a-z0-9]/gi, "-")}.pdf`);
+      const displayName = clients.find((item) => item.name === invoice.client)?.invoiceDisplayName || invoice.client;
+      saveBlob(blob, `Facture_${invoice.number.replace(/[^a-z0-9]/gi, "_")}_${displayName.replace(/\s+/g, "_")}.pdf`);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Impossible de générer le PDF de cette facture.");
     } finally {
@@ -211,7 +212,8 @@ export default function InvoiceDetailsPage() {
   const handleShare = async () => {
     setActionError("");
     const client = clients.find((item) => item.name === invoice.client);
-    const fileName = `Facture_${invoice.number.replace(/[^a-z0-9]/gi, "_")}_${invoice.client.replace(/\s+/g, "_")}.pdf`;
+    const displayName = client?.invoiceDisplayName || invoice.client;
+    const fileName = `Facture_${invoice.number.replace(/[^a-z0-9]/gi, "_")}_${displayName.replace(/\s+/g, "_")}.pdf`;
     const totalFormatted = formatCfa(totals.totalTtc);
 
     let blob;

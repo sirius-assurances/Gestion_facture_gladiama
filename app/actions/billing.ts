@@ -608,7 +608,7 @@ export async function getInvoiceEmailDraft(invoiceId: string): Promise<InvoiceEm
     subject: buildInvoiceSubject(message),
     body: buildInvoiceLetter(message),
     summary: buildInvoiceSummary(message),
-    attachmentName: buildAttachmentName(invoice.invoiceNumber, invoice.client.name),
+    attachmentName: buildAttachmentName(invoice.invoiceNumber, invoice.client.invoiceDisplayName || invoice.client.name),
     configured: accounts.length > 0,
     missing: accounts.length > 0 ? [] : mailer.missing,
   };
@@ -674,7 +674,7 @@ async function sendViaOAuthAccount(
     html: buildInvoiceHtml(data.body),
     attachments: [
       {
-        filename: buildAttachmentName(invoice.invoiceNumber, invoice.client.name),
+        filename: buildAttachmentName(invoice.invoiceNumber, invoice.client.invoiceDisplayName || invoice.client.name),
         contentBase64: pdf.toString("base64"),
         contentType: "application/pdf",
       },
@@ -731,7 +731,7 @@ export async function sendInvoiceEmail(input: z.infer<typeof emailDraftSchema>) 
         html: buildInvoiceHtml(data.body),
         attachments: [
           {
-            filename: buildAttachmentName(invoice.invoiceNumber, invoice.client.name),
+            filename: buildAttachmentName(invoice.invoiceNumber, invoice.client.invoiceDisplayName || invoice.client.name),
             content: pdf,
             contentType: "application/pdf",
           },

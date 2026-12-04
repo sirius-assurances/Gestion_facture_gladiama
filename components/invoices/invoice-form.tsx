@@ -157,7 +157,7 @@ export default function InvoiceForm() {
     const data = getPdfData();
     const client = clients.find((item) => item.name === clientName);
     const invoiceNumber = data.invoiceNumber;
-    const fileName = `Facture_${invoiceNumber.replace(/[^a-z0-9]/gi, "_")}_${clientName.replace(/\s+/g, "_")}.pdf`;
+    const fileName = `Facture_${invoiceNumber.replace(/[^a-z0-9]/gi, "_")}_${data.clientName.replace(/\s+/g, "_")}.pdf`;
     const totalFormatted = formatCfa(totals.totalTtc);
     let doc;
     try {
