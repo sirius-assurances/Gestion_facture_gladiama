@@ -283,6 +283,15 @@ export default function InvoiceDetailsPage() {
             <fieldset className="disabled:opacity-60" disabled={issued}>
               <div className="grid gap-5 sm:grid-cols-2">
               <label className="block sm:col-span-2">
+                <span className="mb-2 block text-sm font-semibold">Numéro de facture</span>
+                <input
+                  className="w-full rounded-xl border border-[#d9d8d1] bg-white px-4 py-3 text-sm outline-none focus:border-[#e8712b]"
+                  value={invoice.number}
+                  onChange={(event) => updateField("number", event.target.value)}
+                />
+              </label>
+
+              <label className="block sm:col-span-2">
                 <span className="mb-2 block text-sm font-semibold">Client</span>
                 <select
                   className="w-full rounded-xl border border-[#d9d8d1] bg-white px-4 py-3 text-sm outline-none focus:border-[#e8712b]"

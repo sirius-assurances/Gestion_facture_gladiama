@@ -904,10 +904,15 @@ export async function updateInvoice(invoice: InvoiceRecord) {
   // Checked against the stored status, not the one in the payload: otherwise
   // the caller could lift its own restriction simply by sending "Brouillon".
   if (isInvoiceIssued(statusFromDb[existing.status])) throw new Error(INVOICE_ISSUED_MESSAGE);
+  if (data.number !== existing.invoiceNumber) {
+    const clash = await prisma.invoice.findUnique({ where: { invoiceNumber: data.number } });
+    if (clash) throw new Error("Ce numéro de facture est déjà utilisé par une autre facture.");
+  }
   const totals = computeInvoiceTotals(data.quantity, data.unitPrice, data.hasTva);
   await prisma.invoice.update({
     where: { id: data.id },
     data: {
+      invoiceNumber: data.number,
       clientId: client.id,
       periodStart: dateFromInput(data.periodStart),
       periodEnd: dateFromInput(data.periodEnd),
@@ -957,6 +962,6 @@ export async function removeInvoice(invoiceNumber: string) {
   // deleting it would erase the only record of what was billed, leaving a
   // gap in the numbering with no trace of why. Correct it via "Brouillon"
   // instead (isInvoiceIssued), never a hard delete.
-  if (isInvoiceIssued(invoice.status as InvoiceStatus)) throw new Error(INVOICE_ISSUED_MESSAGE);
+  if (isInvoiceIssued(statusFromDb[invoice.status])) throw new Error(INVOICE_ISSUED_MESSAGE);
   await prisma.invoice.delete({ where: { invoiceNumber: number } });
 }
