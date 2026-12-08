@@ -442,7 +442,6 @@ async function storeInvoicePdf(
   invoice: { id: string; invoiceNumber: string; status: "DRAFT" | "SENT" | "PAID"; pdfPath: string | null },
   bytes: Buffer,
 ) {
-  if (invoice.pdfPath && isInvoiceIssued(statusFromDb[invoice.status])) return invoice.pdfPath;
 
   const supabase = await createSupabaseServerClient();
   const path = pdfPathFor(invoice.invoiceNumber);
@@ -901,9 +900,6 @@ export async function updateInvoice(invoice: InvoiceRecord) {
   if (!client) throw new Error("Client introuvable.");
   const existing = await prisma.invoice.findUnique({ where: { id: data.id }, include: { items: true } });
   if (!existing) throw new Error("Facture introuvable.");
-  // Checked against the stored status, not the one in the payload: otherwise
-  // the caller could lift its own restriction simply by sending "Brouillon".
-  if (isInvoiceIssued(statusFromDb[existing.status])) throw new Error(INVOICE_ISSUED_MESSAGE);
   if (data.number !== existing.invoiceNumber) {
     const clash = await prisma.invoice.findUnique({ where: { invoiceNumber: data.number } });
     if (clash) throw new Error("Ce numéro de facture est déjà utilisé par une autre facture.");

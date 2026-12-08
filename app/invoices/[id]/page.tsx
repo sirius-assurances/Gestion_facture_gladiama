@@ -17,7 +17,6 @@ import {
   getInvoiceDueDate,
   invoiceStatusMeta,
   invoiceStatusOrder,
-  INVOICE_ISSUED_MESSAGE,
   isInvoiceIssued,
   type ClientRecord,
   type InvoiceRecord,
@@ -109,8 +108,6 @@ export default function InvoiceDetailsPage() {
     );
   };
 
-  // An invoice past "Brouillon" has gone to the client; its content is frozen
-  // (see isInvoiceIssued).
   const issued = isInvoiceIssued(invoice.status);
 
   const handleSave = async () => {
@@ -146,8 +143,8 @@ export default function InvoiceDetailsPage() {
    * held the old figures. Asking the server removes both problems: what is
    * stored is always what the ledger says.
    *
-   * For an invoice already issued, storeInvoicePdf declines to overwrite, so
-   * this returns the archived document rather than a new rendering of it.
+   * The PDF is always regenerated from the current invoice data, even for
+   * issued invoices, so edits are reflected immediately.
    */
   const getPdfUrl = async () => {
     await generateAndStoreInvoicePdf(invoice.id);
@@ -271,18 +268,7 @@ export default function InvoiceDetailsPage() {
 
         <div className="grid gap-6 lg:grid-cols-[1.35fr_0.65fr]">
           <section className="rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7] p-5 sm:p-7">
-            {issued && (
-              <p className="mb-5 rounded-xl border border-[#e8712b]/30 bg-[#e8712b]/5 p-4 text-sm text-[#172238]">
-                <span className="font-semibold">Facture émise, non modifiable.</span> Le client détient un document
-                portant ce numéro et ces montants. Pour la corriger, repassez-la en brouillon : le document envoyé sera
-                archivé avant toute nouvelle version.
-              </p>
-            )}
-
-            {/* One disabled fieldset rather than a flag on each control: the
-                browser disables every descendant, so a field added later is
-                locked too instead of quietly staying editable. */}
-            <fieldset className="disabled:opacity-60" disabled={issued}>
+            <fieldset>
               <div className="grid gap-5 sm:grid-cols-2">
               <label className="block sm:col-span-2">
                 <span className="mb-2 block text-sm font-semibold">Numéro de facture</span>
@@ -465,8 +451,6 @@ export default function InvoiceDetailsPage() {
             <button
               className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#e8712b] px-5 py-3 text-sm font-semibold text-white hover:bg-[#d86322] disabled:cursor-not-allowed disabled:opacity-50"
               type="button"
-              disabled={issued}
-              title={issued ? INVOICE_ISSUED_MESSAGE : undefined}
               onClick={handleSave}
             >
               <Save size={17} /> Enregistrer les modifications
