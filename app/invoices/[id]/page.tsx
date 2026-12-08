@@ -101,6 +101,7 @@ export default function InvoiceDetailsPage() {
         ? {
             ...current,
             client: name,
+            clientId: client?.id,
             unitPrice: client?.defaultUnitPrice ?? current.unitPrice,
             hasTva: client?.hasTva ?? current.hasTva,
           }
