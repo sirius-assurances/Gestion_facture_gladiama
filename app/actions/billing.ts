@@ -689,6 +689,7 @@ async function sendViaOAuthAccount(
 }
 
 export async function sendInvoiceEmail(input: z.infer<typeof emailDraftSchema>) {
+  throw new Error("L'envoi d'emails est temporairement désactivé — en cours de validation avec l'équipe.");
   const user = await requireUser();
   const data = emailDraftSchema.parse(input);
 
