@@ -139,7 +139,7 @@ describe("billing Server Actions without an authenticated session", () => {
         body: "Bonjour",
         markAsSent: false,
       }),
-    ).rejects.toThrow("Authentification requise.");
+    ).rejects.toThrow("temporairement désactivé");
   });
 
   it("getInvoicePdfUrl rejects", async () => {
