@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Eye, FileText, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Eye, FileText, Plus, Search, Table, Trash2 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import { generateMonthlyReportPdf, getInvoicesPage, removeInvoice, updateInvoiceStatus as updateInvoiceStatusInDatabase } from "@/app/actions/billing";
+import { generateMonthlyReportPdf, getInvoicesPage, getMonthlyInvoicesData, removeInvoice, updateInvoiceStatus as updateInvoiceStatusInDatabase } from "@/app/actions/billing";
 import {
   getInvoiceDueDate,
   isInvoiceOverdue,
@@ -55,6 +55,15 @@ function InvoicesPageContent() {
   });
   const [reportPending, setReportPending] = useState(false);
   const [reportError, setReportError] = useState("");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(id);
+  }, [search]);
+
+  useEffect(() => { setPage(1); }, [debouncedSearch]);
   // Without this the list renders "aucune facture" while it is still
   // loading, telling the user their register is empty when it isn't.
   const [loading, setLoading] = useState(true);
@@ -63,7 +72,7 @@ function InvoicesPageContent() {
     let active = true;
     async function loadPage() {
       setLoading(true);
-      const result = await getInvoicesPage({ page, pageSize: PAGE_SIZE, status: filter === "Toutes" ? undefined : filter });
+      const result = await getInvoicesPage({ page, pageSize: PAGE_SIZE, status: filter === "Toutes" ? undefined : filter, search: debouncedSearch || undefined });
       if (!active) return;
       setInvoices(result.invoices);
       setTotal(result.total);
@@ -74,7 +83,7 @@ function InvoicesPageContent() {
     return () => {
       active = false;
     };
-  }, [page, filter, reloadToken]);
+  }, [page, filter, reloadToken, debouncedSearch]);
 
   const changeFilter = (next: "Toutes" | InvoiceStatus) => {
     setFilter(next);
@@ -114,6 +123,39 @@ function InvoicesPageContent() {
     }
   };
 
+  const downloadMonthlyExcel = async () => {
+    setReportError("");
+    setReportPending(true);
+    try {
+      const [yearStr, monthStr] = reportMonth.split("-");
+      const rows = await getMonthlyInvoicesData({ year: Number(yearStr), month: Number(monthStr) });
+      const XLSX = await import("xlsx");
+      const totals = rows.reduce(
+        (acc, r) => ({ ht: acc.ht + r.totalHt, tva: acc.tva + r.totalTva, ttc: acc.ttc + r.totalTtc }),
+        { ht: 0, tva: 0, ttc: 0 },
+      );
+      const data = [
+        ["N°", "Date", "Échéance", "Client", "Référence", "Désignation", "Quantité", "P.U.", "HT", "TVA (%)", "TVA", "TTC", "Statut"],
+        ...rows.map((r) => [
+          r.invoiceNumber, r.invoiceDate, r.dueDate, r.clientName, r.reference, r.designation,
+          r.quantity, r.unitPrice, r.totalHt, r.tvaRate, r.totalTva, r.totalTtc, r.status,
+        ]),
+        [],
+        ["", "", "", "", "", "", "", "TOTAL", totals.ht, "", totals.tva, totals.ttc, ""],
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(data);
+      ws["!cols"] = [{ wch: 10 }, { wch: 18 }, { wch: 18 }, { wch: 30 }, { wch: 25 }, { wch: 30 }, { wch: 10 }, { wch: 12 }, { wch: 14 }, { wch: 10 }, { wch: 14 }, { wch: 14 }, { wch: 12 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Factures");
+      XLSX.writeFile(wb, `Factures-${yearStr}-${monthStr.padStart(2, "0")}.xlsx`);
+      setReportOpen(false);
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : "Export impossible.");
+    } finally {
+      setReportPending(false);
+    }
+  };
+
   const removeInvoiceFromDatabase = async (invoiceNumber: string) => {
     setPendingDelete(null);
     await removeInvoice(invoiceNumber);
@@ -144,6 +186,44 @@ function InvoicesPageContent() {
               <Plus size={18} /> <span className="hidden sm:inline">Nouvelle facture</span>
             </Link>
           </div>
+        </div>
+
+        {(() => {
+          const overdueCount = invoices.filter((inv) => isInvoiceOverdue(inv)).length;
+          if (overdueCount === 0) return null;
+          return (
+            <div className="mb-5 flex items-center gap-3 rounded-2xl border border-[#c13a3a]/30 bg-[#c13a3a]/5 p-4">
+              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#c13a3a]/10 text-[#c13a3a]">
+                <AlertTriangle size={20} />
+              </div>
+              <div className="flex-1">
+                <p className="text-sm font-bold text-[#c13a3a]">
+                  {overdueCount} facture{overdueCount > 1 ? "s" : ""} en retard de paiement
+                </p>
+                <p className="text-xs text-[#6f7885]">Échéance dépassée — à relancer auprès du client.</p>
+              </div>
+            </div>
+          );
+        })()}
+
+        <div className="mb-4 relative">
+          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9ba1a7]" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Rechercher par numéro, client ou référence…"
+            className="w-full rounded-xl border border-[#e4e3dd] bg-white py-3 pl-10 pr-10 text-sm outline-none focus:border-[#e8712b]"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#6f7885] hover:text-[#172238]"
+            >
+              ✕
+            </button>
+          )}
         </div>
 
         <div className="mb-5 grid gap-2 sm:grid-cols-3">
@@ -215,7 +295,9 @@ function InvoicesPageContent() {
                 </select>
 
                 {isInvoiceOverdue(invoice) && (
-                  <span className="rounded-full bg-[#c13a3a]/10 px-2.5 py-1 text-[11px] font-semibold text-[#c13a3a]">En retard</span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#c13a3a]/10 px-2.5 py-1 text-[11px] font-semibold text-[#c13a3a]">
+                    <AlertTriangle size={11} /> En retard
+                  </span>
                 )}
                 <span className="hidden text-[11px] text-[#6f7885] lg:block">Échéance {getInvoiceDueDate(invoice)}</span>
 
@@ -317,24 +399,35 @@ function InvoicesPageContent() {
             {reportError && (
               <p className="mt-3 rounded-lg bg-[#c13a3a]/10 px-3 py-2 text-xs font-semibold text-[#c13a3a]">{reportError}</p>
             )}
-            <div className="mt-5 flex gap-2">
+            <div className="mt-5 grid gap-2 sm:grid-cols-2">
               <button
                 type="button"
                 disabled={reportPending}
-                className="flex-1 rounded-xl border border-[#d9d8d1] bg-white px-4 py-2.5 text-sm font-semibold text-[#172238] hover:bg-[#fbfaf7] disabled:opacity-50"
-                onClick={() => setReportOpen(false)}
-              >
-                Annuler
-              </button>
-              <button
-                type="button"
-                disabled={reportPending}
-                className="flex-1 rounded-xl bg-[#e8712b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#d86322] disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#e8712b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#d86322] disabled:opacity-50"
                 onClick={downloadMonthlyReport}
               >
-                {reportPending ? "Génération…" : "Télécharger"}
+                <FileText size={16} /> PDF
+              </button>
+              <button
+                type="button"
+                disabled={reportPending}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1e7a3e] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#166130] disabled:opacity-50"
+                onClick={downloadMonthlyExcel}
+              >
+                <Table size={16} /> Excel
               </button>
             </div>
+            <button
+              type="button"
+              disabled={reportPending}
+              className="mt-2 w-full rounded-xl border border-[#d9d8d1] bg-white px-4 py-2 text-xs font-semibold text-[#6f7885] hover:bg-[#fbfaf7] disabled:opacity-50"
+              onClick={() => setReportOpen(false)}
+            >
+              Annuler
+            </button>
+            {reportPending && (
+              <p className="mt-2 text-center text-xs text-[#6f7885]">Génération en cours…</p>
+            )}
           </div>
         </div>
       )}

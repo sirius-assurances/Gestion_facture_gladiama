@@ -105,6 +105,7 @@ const clientsPageSchema = paginationSchema.extend({
 
 const invoicesPageSchema = paginationSchema.extend({
   status: invoiceStatusSchema.optional(),
+  search: z.string().trim().max(100).optional(),
 });
 
 async function requireUser() {
@@ -783,12 +784,24 @@ export async function getClientsPage(params: { page?: number; pageSize?: number;
   return { clients: clients.map(mapClient), total, page, pageSize };
 }
 
-export async function getInvoicesPage(params: { page?: number; pageSize?: number; status?: InvoiceStatus } = {}) {
+export async function getInvoicesPage(params: { page?: number; pageSize?: number; status?: InvoiceStatus; search?: string } = {}) {
   await requireUser();
-  const { page = 1, pageSize = DEFAULT_PAGE_SIZE, status } = invoicesPageSchema.parse(params);
+  const { page = 1, pageSize = DEFAULT_PAGE_SIZE, status, search } = invoicesPageSchema.parse(params);
   if ((await prisma.invoice.count()) === 0) await ensureSeeded();
 
-  const where = status ? { status: statusToDb[status] } : undefined;
+  const conditions: Array<Record<string, unknown>> = [];
+  if (status) conditions.push({ status: statusToDb[status] });
+  if (search) {
+    conditions.push({
+      OR: [
+        { invoiceNumber: { contains: search, mode: "insensitive" as const } },
+        { reference: { contains: search, mode: "insensitive" as const } },
+        { client: { name: { contains: search, mode: "insensitive" as const } } },
+        { client: { invoiceDisplayName: { contains: search, mode: "insensitive" as const } } },
+      ],
+    });
+  }
+  const where = conditions.length > 0 ? { AND: conditions } : undefined;
   const [total, invoices, statusGroups] = await Promise.all([
     prisma.invoice.count({ where }),
     prisma.invoice.findMany({
@@ -975,6 +988,71 @@ const monthlyReportSchema = z.object({
   year: z.number().int().min(2020).max(2100),
   month: z.number().int().min(1).max(12),
 });
+
+/** Monthly revenue over the last N months, oldest first. For dashboard trend chart. */
+export async function getMonthlyRevenueSeries(months = 12) {
+  await requireUser();
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth() - (months - 1), 1);
+  const invoices = await prisma.invoice.findMany({
+    where: { invoiceDate: { gte: start } },
+    select: { invoiceDate: true, totalTtc: true, status: true },
+  });
+
+  const series: Array<{ label: string; year: number; month: number; total: number; paid: number }> = [];
+  for (let i = 0; i < months; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - (months - 1) + i, 1);
+    series.push({
+      label: new Intl.DateTimeFormat("fr-FR", { month: "short" }).format(d).replace(".", ""),
+      year: d.getFullYear(),
+      month: d.getMonth() + 1,
+      total: 0,
+      paid: 0,
+    });
+  }
+
+  for (const inv of invoices) {
+    const y = inv.invoiceDate.getFullYear();
+    const m = inv.invoiceDate.getMonth() + 1;
+    const bucket = series.find((s) => s.year === y && s.month === m);
+    if (!bucket) continue;
+    const amt = Number(inv.totalTtc);
+    bucket.total += amt;
+    if (inv.status === "PAID") bucket.paid += amt;
+  }
+  return series;
+}
+
+/** Raw invoice data for the given month, used by Excel export on the client. */
+export async function getMonthlyInvoicesData(input: { year: number; month: number }) {
+  await requireUser();
+  const { year, month } = monthlyReportSchema.parse(input);
+  const start = new Date(year, month - 1, 1);
+  const end = new Date(year, month, 1);
+  const invoices = await prisma.invoice.findMany({
+    where: { invoiceDate: { gte: start, lt: end } },
+    include: { client: true, items: true },
+    orderBy: { invoiceDate: "asc" },
+  });
+  return invoices.map((inv) => {
+    const item = inv.items[0];
+    return {
+      invoiceNumber: inv.invoiceNumber,
+      invoiceDate: formatFrenchDate(inv.invoiceDate),
+      dueDate: formatFrenchDate(inv.dueDate),
+      clientName: inv.client.invoiceDisplayName || inv.client.name,
+      reference: inv.reference ?? "",
+      designation: item?.designation ?? "",
+      quantity: item ? Number(item.quantity) : 0,
+      unitPrice: item ? Number(item.unitPrice) : 0,
+      totalHt: Number(inv.totalHt),
+      totalTva: Number(inv.totalTva),
+      totalTtc: Number(inv.totalTtc),
+      tvaRate: inv.hasTva ? Number(inv.tvaRate) : 0,
+      status: statusFromDb[inv.status],
+    };
+  });
+}
 
 /** Base64-encoded PDF of all invoices for the given month. */
 export async function generateMonthlyReportPdf(input: { year: number; month: number }) {
