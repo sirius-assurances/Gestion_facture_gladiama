@@ -22,6 +22,8 @@ import { readSignatureCard, SIGNATURE_CARD_CID, SIGNATURE_CARD_FILENAME } from "
 import { computeInvoiceTotals, TVA_RATE_PERCENT } from "@/lib/invoice-totals";
 import { defaultClients, defaultInvoices } from "@/lib/seed-data";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/server";
+import { generateMonthlyReportPdfBuffer } from "@/lib/pdf/monthly-report-server";
+import type { MonthlyReportData } from "@/lib/pdf/monthly-report";
 import {
   INVOICE_ISSUED_MESSAGE,
   isInvoiceIssued,
@@ -967,4 +969,60 @@ export async function removeInvoice(invoiceNumber: string) {
   // instead (isInvoiceIssued), never a hard delete.
   if (isInvoiceIssued(statusFromDb[invoice.status])) throw new Error(INVOICE_ISSUED_MESSAGE);
   await prisma.invoice.delete({ where: { invoiceNumber: number } });
+}
+
+const monthlyReportSchema = z.object({
+  year: z.number().int().min(2020).max(2100),
+  month: z.number().int().min(1).max(12),
+});
+
+/** Base64-encoded PDF of all invoices for the given month. */
+export async function generateMonthlyReportPdf(input: { year: number; month: number }) {
+  await requireUser();
+  const { year, month } = monthlyReportSchema.parse(input);
+
+  const start = new Date(year, month - 1, 1);
+  const end = new Date(year, month, 1);
+
+  const invoices = await prisma.invoice.findMany({
+    where: { invoiceDate: { gte: start, lt: end } },
+    include: { client: true },
+    orderBy: { invoiceDate: "asc" },
+  });
+
+  const totals = invoices.reduce(
+    (acc, inv) => {
+      acc.count += 1;
+      acc.totalHt += Number(inv.totalHt);
+      acc.totalTva += Number(inv.totalTva);
+      acc.totalTtc += Number(inv.totalTtc);
+      if (inv.status === "PAID") acc.paidTtc += Number(inv.totalTtc);
+      else if (inv.status === "SENT") acc.sentTtc += Number(inv.totalTtc);
+      else acc.draftTtc += Number(inv.totalTtc);
+      return acc;
+    },
+    { count: 0, totalHt: 0, totalTva: 0, totalTtc: 0, paidTtc: 0, sentTtc: 0, draftTtc: 0 },
+  );
+
+  const monthName = new Intl.DateTimeFormat("fr-FR", { month: "long", year: "numeric" })
+    .format(start)
+    .replace(/(^|\s)([a-z])/g, (_, prefix: string, letter: string) => `${prefix}${letter.toUpperCase()}`);
+
+  const data: MonthlyReportData = {
+    periodLabel: monthName,
+    generatedAt: new Date(),
+    invoices: invoices.map((inv) => ({
+      invoiceNumber: inv.invoiceNumber,
+      clientName: inv.client.invoiceDisplayName || inv.client.name,
+      invoiceDate: formatFrenchDate(inv.invoiceDate),
+      totalHt: Number(inv.totalHt),
+      totalTva: Number(inv.totalTva),
+      totalTtc: Number(inv.totalTtc),
+      status: statusFromDb[inv.status],
+    })),
+    totals,
+  };
+
+  const pdf = await generateMonthlyReportPdfBuffer(data);
+  return { base64: pdf.toString("base64"), fileName: `Rapport-${year}-${String(month).padStart(2, "0")}.pdf` };
 }

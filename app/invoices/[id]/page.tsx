@@ -38,6 +38,7 @@ export default function InvoiceDetailsPage() {
   const [saveNotice, setSaveNotice] = useState("");
   const [shareNotice, setShareNotice] = useState("");
   const [actionError, setActionError] = useState("");
+  const [pendingStatus, setPendingStatus] = useState<InvoiceStatus | null>(null);
   const [emailOpen, setEmailOpen] = useState(false);
 
   useEffect(() => {
@@ -136,11 +137,19 @@ export default function InvoiceDetailsPage() {
     setTimeout(() => setSaveNotice(""), 4000);
   };
 
-  const changeStatus = async (status: InvoiceStatus) => {
+  const requestStatusChange = (status: InvoiceStatus) => {
+    if (status === invoice.status) return;
+    setPendingStatus(status);
+  };
+
+  const confirmStatusChange = async () => {
+    if (!pendingStatus) return;
+    const target = pendingStatus;
+    setPendingStatus(null);
     setActionError("");
     try {
-      await updateInvoiceStatusInDatabase(invoice.number, status);
-      updateField("status", status);
+      await updateInvoiceStatusInDatabase(invoice.number, target);
+      updateField("status", target);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Changement de statut impossible.");
     }
@@ -251,7 +260,7 @@ export default function InvoiceDetailsPage() {
     window.setTimeout(() => setShareNotice(""), 5000);
   };
 
-  const moveToNextStatus = () => changeStatus(getNextInvoiceStatus(invoice.status));
+  const moveToNextStatus = () => requestStatusChange(getNextInvoiceStatus(invoice.status));
 
   return (
     <main className="min-h-dvh bg-[#f5f4f0] px-4 py-5 pb-24 sm:px-8 lg:px-12 lg:py-10 lg:pb-10">
@@ -409,7 +418,7 @@ export default function InvoiceDetailsPage() {
                         ? invoiceStatusMeta[status].accent
                         : "border-[#e4e3dd] bg-white text-[#172238] hover:border-[#d9d8d1]"
                     }`}
-                    onClick={() => changeStatus(status)}
+                    onClick={() => requestStatusChange(status)}
                   >
                     <div className="font-semibold">{invoiceStatusMeta[status].label}</div>
                     <div className="mt-1 text-[11px] opacity-80">{invoiceStatusMeta[status].description}</div>
@@ -527,6 +536,37 @@ export default function InvoiceDetailsPage() {
           </aside>
         </div>
       </div>
+
+      {pendingStatus && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" onClick={() => setPendingStatus(null)}>
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-lg font-bold text-[#172238]">Confirmer le changement</h3>
+            <p className="mt-2 text-sm text-[#6f7885]">
+              Passer cette facture de <span className="font-semibold text-[#172238]">{invoiceStatusMeta[invoice.status].label}</span>
+              {" "}à <span className="font-semibold text-[#172238]">{invoiceStatusMeta[pendingStatus].label}</span> ?
+            </p>
+            <p className="mt-3 rounded-lg bg-[#fbfaf7] p-3 text-xs text-[#6f7885]">
+              {invoiceStatusMeta[pendingStatus].description}
+            </p>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                className="flex-1 rounded-xl border border-[#d9d8d1] bg-white px-4 py-2.5 text-sm font-semibold text-[#172238] hover:bg-[#fbfaf7]"
+                onClick={() => setPendingStatus(null)}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="flex-1 rounded-xl bg-[#e8712b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#d86322]"
+                onClick={confirmStatusChange}
+              >
+                Confirmer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {emailOpen && (
         <EmailDialog

@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Eye, Plus, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Eye, FileText, Plus, Trash2 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import { getInvoicesPage, removeInvoice, updateInvoiceStatus as updateInvoiceStatusInDatabase } from "@/app/actions/billing";
+import { generateMonthlyReportPdf, getInvoicesPage, removeInvoice, updateInvoiceStatus as updateInvoiceStatusInDatabase } from "@/app/actions/billing";
 import {
   getInvoiceDueDate,
   isInvoiceOverdue,
@@ -48,6 +48,13 @@ function InvoicesPageContent() {
   // Deleting used to happen on the first click of a bare trash icon, with
   // no way back; the row now asks for confirmation first.
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportMonth, setReportMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const [reportPending, setReportPending] = useState(false);
+  const [reportError, setReportError] = useState("");
   // Without this the list renders "aucune facture" while it is still
   // loading, telling the user their register is empty when it isn't.
   const [loading, setLoading] = useState(true);
@@ -83,6 +90,30 @@ function InvoicesPageContent() {
 
   const statusSummary = invoiceStatusOrder.map((status) => ({ status, count: statusCounts[status] }));
 
+  const downloadMonthlyReport = async () => {
+    setReportError("");
+    setReportPending(true);
+    try {
+      const [yearStr, monthStr] = reportMonth.split("-");
+      const result = await generateMonthlyReportPdf({ year: Number(yearStr), month: Number(monthStr) });
+      const bytes = Uint8Array.from(atob(result.base64), (c) => c.charCodeAt(0));
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = result.fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setReportOpen(false);
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : "Génération impossible.");
+    } finally {
+      setReportPending(false);
+    }
+  };
+
   const removeInvoiceFromDatabase = async (invoiceNumber: string) => {
     setPendingDelete(null);
     await removeInvoice(invoiceNumber);
@@ -101,9 +132,18 @@ function InvoicesPageContent() {
             <h1 className="font-[var(--font-space-grotesk)] text-3xl font-bold tracking-tight">Toutes les factures</h1>
             <p className="mt-2 text-sm text-[#6f7885]">Suivez vos brouillons, envois et paiements.</p>
           </div>
-          <Link className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-[#e8712b] px-4 py-3 text-sm font-bold text-white hover:bg-[#d86322]" href="/invoices/new">
-            <Plus size={18} /> <span className="hidden sm:inline">Nouvelle facture</span>
-          </Link>
+          <div className="flex shrink-0 gap-2">
+            <button
+              type="button"
+              onClick={() => setReportOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#d9d8d1] bg-white px-4 py-3 text-sm font-bold text-[#172238] hover:bg-[#fbfaf7]"
+            >
+              <FileText size={18} /> <span className="hidden sm:inline">Rapport mensuel</span>
+            </button>
+            <Link className="inline-flex items-center gap-2 rounded-xl bg-[#e8712b] px-4 py-3 text-sm font-bold text-white hover:bg-[#d86322]" href="/invoices/new">
+              <Plus size={18} /> <span className="hidden sm:inline">Nouvelle facture</span>
+            </Link>
+          </div>
         </div>
 
         <div className="mb-5 grid gap-2 sm:grid-cols-3">
@@ -252,6 +292,52 @@ function InvoicesPageContent() {
           </div>
         )}
       </div>
+
+      {reportOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" onClick={() => !reportPending && setReportOpen(false)}>
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-4 flex items-center gap-3">
+              <div className="grid h-10 w-10 place-items-center rounded-xl bg-[#e8712b]/10 text-[#e8712b]">
+                <FileText size={20} />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-[#172238]">Rapport mensuel</h3>
+                <p className="text-xs text-[#6f7885]">PDF récapitulatif des factures du mois</p>
+              </div>
+            </div>
+            <label className="block">
+              <span className="mb-2 block text-sm font-semibold text-[#172238]">Mois</span>
+              <input
+                type="month"
+                value={reportMonth}
+                onChange={(e) => setReportMonth(e.target.value)}
+                className="w-full rounded-xl border border-[#d9d8d1] bg-white px-4 py-3 text-sm outline-none focus:border-[#e8712b]"
+              />
+            </label>
+            {reportError && (
+              <p className="mt-3 rounded-lg bg-[#c13a3a]/10 px-3 py-2 text-xs font-semibold text-[#c13a3a]">{reportError}</p>
+            )}
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                disabled={reportPending}
+                className="flex-1 rounded-xl border border-[#d9d8d1] bg-white px-4 py-2.5 text-sm font-semibold text-[#172238] hover:bg-[#fbfaf7] disabled:opacity-50"
+                onClick={() => setReportOpen(false)}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={reportPending}
+                className="flex-1 rounded-xl bg-[#e8712b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#d86322] disabled:opacity-50"
+                onClick={downloadMonthlyReport}
+              >
+                {reportPending ? "Génération…" : "Télécharger"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
