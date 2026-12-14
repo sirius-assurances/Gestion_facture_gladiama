@@ -30,6 +30,7 @@ export type InvoiceRecord = {
   number: string;
   client: string;
   clientId?: string;
+  reference?: string;
   date: string;
   periodStart: string;
   periodEnd: string;

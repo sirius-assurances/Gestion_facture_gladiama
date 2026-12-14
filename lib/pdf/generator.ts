@@ -9,6 +9,7 @@ export type InvoicePdfData = {
   invoiceNumber: string;
   clientName: string;
   clientLocation: string;
+  reference?: string;
   projectName?: string;
   marketNumber?: string;
   contractNumber?: string;
@@ -147,7 +148,15 @@ export function renderInvoice(data: InvoicePdfData, images: InvoiceImages) {
   const subject = ` FACTURE DEFINITIVE ${data.invoiceNumber} ${data.clientName} du ${data.periodStart} au ${data.periodEnd}`;
   doc.text(doc.splitTextToSize(subject, 170 - objetWidth), 20 + objetWidth, objetY);
 
-  const tableY = objetY + 13;
+  let tableY = objetY + 13;
+  if (data.reference) {
+    doc.setFontSize(9);
+    doc.setFont("helvetica", "italic");
+    doc.setTextColor(...colors.navy);
+    doc.text(`Réf. : ${data.reference.toUpperCase()}`, 20, tableY);
+    doc.setTextColor(0, 0, 0);
+    tableY += 8;
+  }
   const { headers, columns, rowHeight, rowCount } = getInvoiceTableLayout(data.hasTva);
   doc.setFillColor(...colors.yellow);
   doc.setDrawColor(0, 0, 0);

@@ -34,6 +34,8 @@ export default function InvoiceDetailsPage() {
   const [invoice, setInvoice] = useState<InvoiceRecord | null>(null);
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [pdfPending, setPdfPending] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState("");
   const [shareNotice, setShareNotice] = useState("");
   const [actionError, setActionError] = useState("");
   const [emailOpen, setEmailOpen] = useState(false);
@@ -113,15 +115,25 @@ export default function InvoiceDetailsPage() {
 
   const handleSave = async () => {
     setActionError("");
+    setSaveNotice("");
+    setSaving(true);
     try {
       await updateInvoice({ ...invoice, totalHt: totals.totalHt, totalTva: totals.totalTva, totalTtc: totals.totalTtc });
     } catch (error) {
-      // Carries the server's own wording, which explains how to unlock the
-      // invoice — a generic "échec" would leave the user stuck.
       setActionError(error instanceof Error ? error.message : "Enregistrement impossible.");
+      setSaving(false);
       return;
     }
-    router.push("/invoices");
+    // Regenerate PDF silently so it reflects the updated data immediately.
+    try {
+      await generateAndStoreInvoicePdf(invoice.id);
+      setInvoice((current) => (current ? { ...current, hasStoredPdf: true } : current));
+    } catch {
+      // PDF failure is non-blocking — the data was saved.
+    }
+    setSaving(false);
+    setSaveNotice("Modifications enregistrées.");
+    setTimeout(() => setSaveNotice(""), 4000);
   };
 
   const changeStatus = async (status: InvoiceStatus) => {
@@ -277,6 +289,16 @@ export default function InvoiceDetailsPage() {
                   className="w-full rounded-xl border border-[#d9d8d1] bg-white px-4 py-3 text-sm outline-none focus:border-[#e8712b]"
                   value={invoice.number}
                   onChange={(event) => updateField("number", event.target.value)}
+                />
+              </label>
+
+              <label className="block sm:col-span-2">
+                <span className="mb-2 block text-sm font-semibold">Référence projet <span className="font-normal text-[#6f7885]">(optionnel)</span></span>
+                <input
+                  className="w-full rounded-xl border border-[#d9d8d1] bg-white px-4 py-3 text-sm outline-none focus:border-[#e8712b]"
+                  value={invoice.reference ?? ""}
+                  placeholder="Ex. PROJET AUTOROUTE DAKAR-TIVAOUNE"
+                  onChange={(event) => updateField("reference", event.target.value || undefined)}
                 />
               </label>
 
@@ -449,12 +471,19 @@ export default function InvoiceDetailsPage() {
               Passer au statut {invoiceStatusMeta[getNextInvoiceStatus(invoice.status)].label}
             </button>
 
+            {saveNotice && (
+              <p className="mt-3 rounded-xl bg-[#e5f4ed] px-4 py-2.5 text-center text-sm font-semibold text-[#21744d]">
+                {saveNotice}
+              </p>
+            )}
+
             <button
               className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#e8712b] px-5 py-3 text-sm font-semibold text-white hover:bg-[#d86322] disabled:cursor-not-allowed disabled:opacity-50"
               type="button"
+              disabled={saving}
               onClick={handleSave}
             >
-              <Save size={17} /> Enregistrer les modifications
+              <Save size={17} /> {saving ? "Enregistrement…" : "Enregistrer les modifications"}
             </button>
 
             <button

@@ -5,7 +5,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  schemas  = ["facturation"]
+  schemas  = ["facturation", "pointage"]
 }
 
 model Client {
@@ -53,6 +53,7 @@ model Invoice {
   status        InvoiceStatus @default(DRAFT)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
+  reference     String?
   createdByEmail String?
   updatedByEmail String?
   pdfPath       String?
@@ -104,4 +105,243 @@ model OAuthAccount {
 
   @@schema("facturation")
   @@unique([provider, email])
+}
+
+// ============================================================
+// MODULE POINTAGE — Suivi des rotations camions aux carrières
+// ============================================================
+
+enum ModeFacturation {
+  ROTATION
+  TONNAGE
+
+  @@schema("pointage")
+}
+
+enum RoleUtilisateur {
+  POINTEUR
+  DG
+
+  @@schema("pointage")
+}
+
+enum StatutRotation {
+  VALIDE
+  CONTESTE
+  ANNULE
+
+  @@schema("pointage")
+}
+
+enum StatutFacturePointage {
+  BROUILLON
+  VALIDEE
+  ENVOYEE
+  PAYEE
+
+  @@schema("pointage")
+}
+
+enum TypeCamion {
+  PETIT
+  GRAND
+
+  @@schema("pointage")
+}
+
+/// Société cliente (TCP, IBT, GKS, ICOPS, ACG, etc.)
+model Societe {
+  id                   String          @id @default(uuid()) @db.Uuid
+  nom                  String          @unique
+  modeFacturation      ModeFacturation @map("mode_facturation")
+  /// Prix par voyage — petit camion (mode ROTATION uniquement)
+  prixPetitCamion      Decimal?        @db.Decimal(15, 2) @map("prix_petit_camion")
+  /// Prix par voyage — grand camion (mode ROTATION uniquement)
+  prixGrandCamion      Decimal?        @db.Decimal(15, 2) @map("prix_grand_camion")
+  /// Prix par tonne (mode TONNAGE uniquement)
+  prixTonne            Decimal?        @db.Decimal(15, 2) @map("prix_tonne")
+  /// Tonnage fixe par chargement (mode TONNAGE, ex: 50t)
+  tonnageParChargement Decimal?        @db.Decimal(10, 2) @map("tonnage_par_chargement")
+  /// TVA applicable ou non
+  tvaApplicable        Boolean         @default(false) @map("tva_applicable")
+  tauxTva              Decimal         @default(18) @db.Decimal(5, 2) @map("taux_tva")
+  telephone            String?
+  email                String?
+  adresse              String?
+  actif                Boolean         @default(true)
+  /// Jeton unique partageable — donne accès en lecture seule aux rotations
+  tokenTransparence    String?         @unique @default(uuid()) @db.Uuid @map("token_transparence")
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
+
+  camions              Camion[]
+  rotations            Rotation[]
+  facturesPointage     FacturePointage[]
+
+  @@map("societes")
+  @@schema("pointage")
+}
+
+/// Camion enregistré, rattaché à une société
+model Camion {
+  id        String     @id @default(uuid()) @db.Uuid
+  matricule String
+  type      TypeCamion @default(PETIT)
+  societeId String     @db.Uuid @map("societe_id")
+  actif     Boolean    @default(true)
+  createdAt DateTime   @default(now()) @map("created_at")
+  updatedAt DateTime   @updatedAt @map("updated_at")
+
+  societe   Societe    @relation(fields: [societeId], references: [id], onDelete: Cascade)
+  rotations Rotation[]
+
+  @@unique([matricule, societeId])
+  @@index([societeId])
+  @@index([matricule])
+  @@map("camions")
+  @@schema("pointage")
+}
+
+/// Carrière (site d'extraction)
+model Carriere {
+  id        String     @id @default(uuid()) @db.Uuid
+  nom       String     @unique
+  /// Coordonnées GPS du site (pour validation future)
+  latitude  Decimal?   @db.Decimal(10, 7)
+  longitude Decimal?   @db.Decimal(10, 7)
+  /// Rayon de tolérance GPS en mètres
+  rayonGps  Int        @default(500) @map("rayon_gps")
+  actif     Boolean    @default(true)
+  createdAt DateTime   @default(now()) @map("created_at")
+  updatedAt DateTime   @updatedAt @map("updated_at")
+
+  pointeurs Pointeur[]
+  rotations Rotation[]
+
+  @@map("carrieres")
+  @@schema("pointage")
+}
+
+/// Pointeur — employé GLADIAMA qui enregistre les rotations
+model Pointeur {
+  id         String          @id @default(uuid()) @db.Uuid
+  nom        String
+  prenom     String
+  telephone  String?
+  /// Email de connexion (= email Supabase Auth)
+  email      String          @unique
+  role       RoleUtilisateur @default(POINTEUR)
+  /// Carrière affectée (null = DG, accès à toutes)
+  carriereId String?         @db.Uuid @map("carriere_id")
+  /// Device binding — identifiant unique du téléphone autorisé
+  deviceId   String?         @map("device_id")
+  /// User-Agent du device enregistré (pour vérification)
+  deviceInfo String?         @map("device_info")
+  actif      Boolean         @default(true)
+  createdAt  DateTime        @default(now()) @map("created_at")
+  updatedAt  DateTime        @updatedAt @map("updated_at")
+
+  carriere   Carriere?       @relation(fields: [carriereId], references: [id])
+  rotations  Rotation[]
+
+  @@index([carriereId])
+  @@map("pointeurs")
+  @@schema("pointage")
+}
+
+/// Rotation — un passage de camion enregistré par un pointeur
+model Rotation {
+  id                String          @id @default(uuid()) @db.Uuid
+  camionId          String          @db.Uuid @map("camion_id")
+  carriereId        String          @db.Uuid @map("carriere_id")
+  pointeurId        String          @db.Uuid @map("pointeur_id")
+  societeId         String          @db.Uuid @map("societe_id")
+  factureId         String?         @db.Uuid @map("facture_id")
+  /// Horodatage automatique (non modifiable par le pointeur)
+  dateRotation      DateTime        @default(now()) @map("date_rotation")
+  /// Numéro de rotation du camion dans la journée (auto-incrémenté)
+  numeroRotation    Int             @map("numero_rotation")
+  /// GPS capturé au moment du pointage
+  latitude          Decimal?        @db.Decimal(10, 7)
+  longitude         Decimal?        @db.Decimal(10, 7)
+  /// Device qui a enregistré la rotation
+  deviceId          String?         @map("device_id")
+  /// Statut (le pointeur ne peut que créer, le DG peut contester/annuler)
+  statut            StatutRotation  @default(VALIDE)
+  /// Motif si contesté/annulé par le DG
+  motifContestation String?         @map("motif_contestation")
+  createdAt         DateTime        @default(now()) @map("created_at")
+  // Pas de updatedAt — les rotations sont immuables pour le pointeur.
+
+  camion            Camion          @relation(fields: [camionId], references: [id])
+  carriere          Carriere        @relation(fields: [carriereId], references: [id])
+  pointeur          Pointeur        @relation(fields: [pointeurId], references: [id])
+  societe           Societe         @relation(fields: [societeId], references: [id])
+  facture           FacturePointage? @relation(fields: [factureId], references: [id])
+
+  @@index([societeId, dateRotation])
+  @@index([camionId, dateRotation])
+  @@index([carriereId, dateRotation])
+  @@index([pointeurId, dateRotation])
+  @@index([factureId])
+  @@index([dateRotation])
+  @@map("rotations")
+  @@schema("pointage")
+}
+
+/// Facture auto-générée depuis les rotations
+model FacturePointage {
+  id               String                @id @default(uuid()) @db.Uuid
+  /// Numéro de facture (séquence dédiée pointage)
+  numeroFacture    String                @unique @map("numero_facture")
+  societeId        String                @db.Uuid @map("societe_id")
+  periodeDebut     DateTime              @map("periode_debut")
+  periodeFin       DateTime              @map("periode_fin")
+  /// Mode de facturation snapshot (au moment de la génération)
+  modeFacturation  ModeFacturation       @map("mode_facturation")
+  totalPetits      Int                   @default(0) @map("total_petits")
+  totalGrands      Int                   @default(0) @map("total_grands")
+  totalChargements Int                   @default(0) @map("total_chargements")
+  totalTonnage     Decimal               @default(0) @db.Decimal(15, 2) @map("total_tonnage")
+  totalHt          Decimal               @db.Decimal(15, 2) @map("total_ht")
+  totalTva         Decimal               @default(0) @db.Decimal(15, 2) @map("total_tva")
+  totalTtc         Decimal               @db.Decimal(15, 2) @map("total_ttc")
+  /// Tarifs snapshot
+  prixPetitCamion  Decimal?              @db.Decimal(15, 2) @map("prix_petit_camion")
+  prixGrandCamion  Decimal?              @db.Decimal(15, 2) @map("prix_grand_camion")
+  prixTonne        Decimal?              @db.Decimal(15, 2) @map("prix_tonne")
+  statut           StatutFacturePointage @default(BROUILLON)
+  pdfUrl           String?               @map("pdf_url")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
+  createdByEmail   String?               @map("created_by_email")
+
+  societe          Societe               @relation(fields: [societeId], references: [id])
+  rotations        Rotation[]
+  detailsJour      DetailJourFacture[]
+
+  @@index([societeId])
+  @@index([periodeDebut, periodeFin])
+  @@map("factures_pointage")
+  @@schema("pointage")
+}
+
+/// Détail journalier d'une facture (une ligne par jour)
+model DetailJourFacture {
+  id            String          @id @default(uuid()) @db.Uuid
+  factureId     String          @db.Uuid @map("facture_id")
+  date          DateTime        @db.Date
+  /// Mode rotation
+  nbPetits      Int             @default(0) @map("nb_petits")
+  nbGrands      Int             @default(0) @map("nb_grands")
+  /// Mode tonnage
+  nbChargements Int             @default(0) @map("nb_chargements")
+  tonnage       Decimal         @default(0) @db.Decimal(15, 2)
+  montant       Decimal         @db.Decimal(15, 2)
+
+  facture       FacturePointage @relation(fields: [factureId], references: [id], onDelete: Cascade)
+
+  @@unique([factureId, date])
+  @@map("details_jour_facture")
+  @@schema("pointage")
 }
