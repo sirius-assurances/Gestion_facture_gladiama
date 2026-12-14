@@ -11,7 +11,13 @@ import Sidebar from "@/components/layout/sidebar";
  */
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  if (pathname === "/login") return <>{children}</>;
+  // /suivi (the DG's pointage space) now shares this exact chrome — Sidebar
+  // and MobileNav already fold its links in for a dg account. Only /pointage
+  // (the field pointeur's minimal mobile screen) and /login stay outside it:
+  // a pointeur has no business in the facturation/DG nav at all.
+  if (pathname === "/login" || pathname.startsWith("/pointage") || pathname.startsWith("/transparence")) {
+    return <>{children}</>;
+  }
 
   return (
     <>
