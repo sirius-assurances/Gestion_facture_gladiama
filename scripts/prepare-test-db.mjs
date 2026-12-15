@@ -36,6 +36,14 @@ const STORAGE_STUB = `
     CREATE ROLE facturation_app;
   EXCEPTION WHEN duplicate_object THEN NULL;
   END $$;
+  -- Migration 0013 adds pointage.rotations to the "supabase_realtime"
+  -- publication, which Supabase provisions on every project but a vanilla
+  -- Postgres does not have. Create an empty one so the migration replays
+  -- unmodified, for the same reason as the stubs above.
+  DO $$ BEGIN
+    CREATE PUBLICATION supabase_realtime;
+  EXCEPTION WHEN duplicate_object THEN NULL;
+  END $$;
 `;
 
 const client = new pg.Client({ connectionString: DATABASE_URL });

@@ -38,7 +38,9 @@ export function useOfflineSync() {
   const discardPending = useCallback(async (id: string) => {
     await removePendingRotation(id);
     setSyncErrors((prev) => {
-      const { [id]: _removed, ...rest } = prev;
+      if (!(id in prev)) return prev;
+      const rest = { ...prev };
+      delete rest[id];
       return rest;
     });
     await refreshCount();
@@ -62,7 +64,9 @@ export function useOfflineSync() {
           });
           await removePendingRotation(p.id);
           setSyncErrors((prev) => {
-            const { [p.id]: _done, ...rest } = prev;
+            if (!(p.id in prev)) return prev;
+            const rest = { ...prev };
+            delete rest[p.id];
             return rest;
           });
         } catch (err) {

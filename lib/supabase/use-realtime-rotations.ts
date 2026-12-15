@@ -11,7 +11,11 @@ import { createClient } from "@/lib/supabase/client";
  */
 export function useRealtimeRotations(onNewRotation: () => void) {
   const cbRef = useRef(onNewRotation);
-  cbRef.current = onNewRotation;
+  // Keep the ref pointed at the latest callback without re-subscribing — but
+  // update it after render (in an effect), not during, which React forbids.
+  useEffect(() => {
+    cbRef.current = onNewRotation;
+  });
 
   useEffect(() => {
     let channel: ReturnType<ReturnType<typeof createClient>["channel"]> | null = null;
