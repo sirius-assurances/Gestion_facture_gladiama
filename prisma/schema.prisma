@@ -270,6 +270,8 @@ model Rotation {
   longitude         Decimal?        @db.Decimal(10, 7)
   /// Device qui a enregistré la rotation
   deviceId          String?         @map("device_id")
+  /// Clé d'idempotence générée sur l'appareil — empêche un double enregistrement d'une rotation renvoyée après une réponse perdue
+  clientRequestId   String?         @unique @db.Uuid @map("client_request_id")
   /// Statut (le pointeur ne peut que créer, le DG peut contester/annuler)
   statut            StatutRotation  @default(VALIDE)
   /// Motif si contesté/annulé par le DG

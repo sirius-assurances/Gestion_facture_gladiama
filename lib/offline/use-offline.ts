@@ -58,6 +58,7 @@ export function useOfflineSync() {
             latitude: p.latitude,
             longitude: p.longitude,
             clientTimestamp: p.timestamp,
+            clientRequestId: p.id,
           });
           await removePendingRotation(p.id);
           setSyncErrors((prev) => {
@@ -94,6 +95,7 @@ export function useOfflineSync() {
     carriereId?: string;
     latitude?: number;
     longitude?: number;
+    id?: string;
   }) => {
     await enqueueRotation(data);
     await refreshCount();

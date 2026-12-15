@@ -4,6 +4,7 @@ import { z } from "zod";
 import { cookies, headers } from "next/headers";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@/app/generated/prisma/client";
 import { createClient as createSupabaseServerClient } from "@/lib/supabase/server";
 import { isUserEmailAllowed } from "@/lib/auth/allowed-users";
 import { getUserRole, requireRole, type UserRole } from "@/lib/auth/roles";
@@ -347,6 +348,11 @@ const rotationInputSchema = z.object({
    * not when the device finally reconnects. Trusted only within a sane
    * window (see enregistrerRotation). */
   clientTimestamp: z.number().int().positive().optional(),
+  /** Idempotency key generated on the device (the offline queue's local id,
+   * or a fresh UUID for an online tap). Guarantees that a rotation re-sent
+   * after a lost response — a dropped reply, a tab closed mid-sync — is
+   * recorded once, not twice. */
+  clientRequestId: z.string().uuid().optional(),
 });
 
 /** Max clock skew tolerated on a client-supplied tap time (5 min ahead). */
@@ -358,6 +364,18 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
   const data = rotationInputSchema.parse(input);
   const pointeur = await getPointeurFromSession();
   const { deviceId, deviceInfo } = await getOrCreateDeviceId();
+
+  // Idempotent replay: a request we've already recorded returns the same
+  // rotation instead of creating a second one. Checked up front as a fast
+  // path; a concurrent duplicate is still caught by the unique constraint
+  // inside the transaction below.
+  if (data.clientRequestId) {
+    const existing = await prisma.rotation.findUnique({
+      where: { clientRequestId: data.clientRequestId },
+      select: { id: true, numeroRotation: true },
+    });
+    if (existing) return { id: existing.id, numeroRotation: existing.numeroRotation };
+  }
 
   // A device mismatch means someone is attempting to pointer from a second
   // phone on this account. Flag it on the Pointeur row before rejecting, so
@@ -440,43 +458,68 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
   const jourFin = new Date(jourDebut);
   jourFin.setDate(jourDebut.getDate() + 1);
 
-  // Reject a rotation within 15 min of an existing one for this camion, in
-  // either direction — so two offline rotations tapped far apart but synced
-  // together (possibly out of order) don't falsely collide.
-  const conflit = await prisma.rotation.findFirst({
-    where: {
-      camionId: camion.id,
-      statut: "VALIDE",
-      dateRotation: {
-        gt: new Date(effectiveMs - TEMPS_MIN_ENTRE_ROTATIONS_MS),
-        lt: new Date(effectiveMs + TEMPS_MIN_ENTRE_ROTATIONS_MS),
-      },
-    },
-    orderBy: { dateRotation: "desc" },
-  });
-  if (conflit) {
-    const ecart = Math.abs(effectiveMs - conflit.dateRotation.getTime());
-    const minutesRestantes = Math.max(1, Math.ceil((TEMPS_MIN_ENTRE_ROTATIONS_MS - ecart) / 60_000));
-    throw new Error(`Rotation trop rapprochée pour ce camion. Laissez ${minutesRestantes} min entre deux passages.`);
+  // Serialize the gap check, day count and insert per camion. Without this,
+  // a double-tap or two pointeurs hitting the same truck at once both pass
+  // the gap check and both insert — two VALIDE rotations sharing a numéro,
+  // and two billed rotations for one real trip.
+  let rotation: { id: string; numeroRotation: number };
+  try {
+    rotation = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${camion.id}))`;
+
+      // Reject a rotation within 15 min of an existing one for this camion, in
+      // either direction — so two offline rotations tapped far apart but synced
+      // together (possibly out of order) don't falsely collide.
+      const conflit = await tx.rotation.findFirst({
+        where: {
+          camionId: camion.id,
+          statut: "VALIDE",
+          dateRotation: {
+            gt: new Date(effectiveMs - TEMPS_MIN_ENTRE_ROTATIONS_MS),
+            lt: new Date(effectiveMs + TEMPS_MIN_ENTRE_ROTATIONS_MS),
+          },
+        },
+        orderBy: { dateRotation: "desc" },
+      });
+      if (conflit) {
+        const ecart = Math.abs(effectiveMs - conflit.dateRotation.getTime());
+        const minutesRestantes = Math.max(1, Math.ceil((TEMPS_MIN_ENTRE_ROTATIONS_MS - ecart) / 60_000));
+        throw new Error(`Rotation trop rapprochée pour ce camion. Laissez ${minutesRestantes} min entre deux passages.`);
+      }
+
+      const nbRotationsJour = await tx.rotation.count({
+        where: { camionId: camion.id, dateRotation: { gte: jourDebut, lt: jourFin }, statut: "VALIDE" },
+      });
+
+      const created = await tx.rotation.create({
+        data: {
+          camionId: camion.id,
+          carriereId,
+          pointeurId: pointeur.id,
+          societeId: camion.societeId,
+          dateRotation: effectiveTime,
+          numeroRotation: nbRotationsJour + 1,
+          latitude: data.latitude,
+          longitude: data.longitude,
+          deviceId,
+          clientRequestId: data.clientRequestId,
+        },
+        select: { id: true, numeroRotation: true },
+      });
+      return created;
+    });
+  } catch (err) {
+    // Lost the race to an identical request (same idempotency key committed
+    // concurrently): return that rotation rather than surfacing a DB error.
+    if (data.clientRequestId && err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      const existing = await prisma.rotation.findUnique({
+        where: { clientRequestId: data.clientRequestId },
+        select: { id: true, numeroRotation: true },
+      });
+      if (existing) return { id: existing.id, numeroRotation: existing.numeroRotation };
+    }
+    throw err;
   }
-
-  const nbRotationsJour = await prisma.rotation.count({
-    where: { camionId: camion.id, dateRotation: { gte: jourDebut, lt: jourFin }, statut: "VALIDE" },
-  });
-
-  const rotation = await prisma.rotation.create({
-    data: {
-      camionId: camion.id,
-      carriereId,
-      pointeurId: pointeur.id,
-      societeId: camion.societeId,
-      dateRotation: effectiveTime,
-      numeroRotation: nbRotationsJour + 1,
-      latitude: data.latitude,
-      longitude: data.longitude,
-      deviceId,
-    },
-  });
 
   // First use for this pointeur binds the device automatically — no extra
   // onboarding step. Only a mismatch on a later call is rejected above.

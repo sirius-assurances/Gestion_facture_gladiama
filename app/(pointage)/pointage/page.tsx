@@ -199,6 +199,9 @@ export default function SaisieRotationPage() {
     const latitude = positionRef.current?.latitude;
     const longitude = positionRef.current?.longitude;
 
+    // One idempotency key per tap, reused if the online attempt fails and the
+    // rotation is queued — so a lost response can't become a double rotation.
+    const requestId = crypto.randomUUID();
     const payload = {
       camionId: camion.id,
       carriereId: options?.carriereId ? undefined : carriereId || undefined,
@@ -207,7 +210,7 @@ export default function SaisieRotationPage() {
     };
 
     try {
-      const result = await enregistrerRotation(payload);
+      const result = await enregistrerRotation({ ...payload, clientRequestId: requestId });
       setConfirmation({ id: result.id, matricule: camion.matricule, numeroRotation: result.numeroRotation });
       startAnnulationCountdown();
       const newRotation: Rotation = {
@@ -228,7 +231,7 @@ export default function SaisieRotationPage() {
     } catch (err) {
       const isNetworkError = !navigator.onLine || (err instanceof TypeError && err.message.includes("fetch"));
       if (isNetworkError) {
-        await queueRotation(payload);
+        await queueRotation({ ...payload, id: requestId });
         setOfflineConfirmation(camion.matricule);
         setCamionId("");
         try { navigator.vibrate?.([50, 50, 50]); } catch { /* noop */ }

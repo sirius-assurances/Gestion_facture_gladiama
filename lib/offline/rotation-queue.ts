@@ -25,11 +25,17 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function enqueueRotation(rotation: Omit<PendingRotation, "id" | "timestamp">): Promise<PendingRotation> {
+export async function enqueueRotation(
+  rotation: Omit<PendingRotation, "id" | "timestamp"> & { id?: string },
+): Promise<PendingRotation> {
   const db = await openDB();
+  const { id, ...rest } = rotation;
+  // The queue id doubles as the server-side idempotency key. Reusing the id
+  // of a failed online attempt means that if that attempt actually reached
+  // the server (only its reply was lost), the later sync collapses onto it.
   const entry: PendingRotation = {
-    ...rotation,
-    id: crypto.randomUUID(),
+    ...rest,
+    id: id ?? crypto.randomUUID(),
     timestamp: Date.now(),
   };
   return new Promise((resolve, reject) => {
