@@ -41,6 +41,16 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/", request.url));
   }
 
+  // Role-based landing: "/" is the DG/facturation dashboard. A pointeur who
+  // opens it — notably the installed PWA, whose start_url is "/" — would land
+  // on a dashboard built for another role, so send them to their own space.
+  if (isAllowed && request.nextUrl.pathname === "/") {
+    const role = user?.app_metadata?.role as string | undefined;
+    if (role === "pointeur") {
+      return NextResponse.redirect(new URL("/pointage", request.url));
+    }
+  }
+
   return response;
 }
 
