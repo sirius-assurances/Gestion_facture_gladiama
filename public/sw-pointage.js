@@ -1,8 +1,9 @@
 /// Service Worker for the Pointage module — caches app shell for offline use.
-const CACHE_NAME = "pointage-v1";
+const CACHE_NAME = "pointage-v2";
 const SHELL_URLS = [
   "/pointage",
   "/pointage/historique",
+  "/pointage/profil",
   "/manifest.webmanifest",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
@@ -44,7 +45,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation (pages): network-first, fall back to cache
+  // Navigation (pages): network-first, fall back to cache. When the exact
+  // page isn't cached (e.g. the PWA cold-starts offline on "/", whose online
+  // redirect to /pointage can't run without a network), fall back to the
+  // cached pointeur shell so the field app still opens offline.
   if (event.request.mode === "navigate") {
     event.respondWith(
       fetch(event.request)
@@ -53,7 +57,7 @@ self.addEventListener("fetch", (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           return response;
         })
-        .catch(() => caches.match(event.request))
+        .catch(() => caches.match(event.request).then((cached) => cached || caches.match("/pointage")))
     );
     return;
   }
