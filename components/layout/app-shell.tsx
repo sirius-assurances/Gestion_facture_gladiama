@@ -1,8 +1,10 @@
 "use client";
 
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect } from "react";
 import MobileNav from "@/components/layout/mobile-nav";
 import Sidebar from "@/components/layout/sidebar";
+import { getCurrentUserRole } from "@/app/actions/pointage";
 
 /**
  * Navigation is defined once here instead of being repeated by every page,
@@ -11,6 +13,15 @@ import Sidebar from "@/components/layout/sidebar";
  */
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (pathname === "/login" || pathname.startsWith("/pointage") || pathname.startsWith("/transparence")) return;
+    getCurrentUserRole().then((role) => {
+      if (role === "pointeur") router.replace("/pointage");
+    });
+  }, [pathname, router]);
+
   // /suivi (the DG's pointage space) now shares this exact chrome — Sidebar
   // and MobileNav already fold its links in for a dg account. Only /pointage
   // (the field pointeur's minimal mobile screen) and /login stay outside it:

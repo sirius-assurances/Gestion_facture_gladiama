@@ -37,8 +37,13 @@ export default function MobileNav() {
   }, []);
 
   const inSuivi = pathname.startsWith("/suivi");
-  const items = inSuivi && role === "dg" ? pointageItems : facturationItems;
-  const showPointeurLink = !inSuivi && role === "pointeur";
+  const isPointeur = role === "pointeur";
+  const items = isPointeur
+    ? []
+    : inSuivi && role === "dg"
+      ? pointageItems
+      : facturationItems;
+  const showPointeurLink = isPointeur;
   const columns = items.length + (showPointeurLink ? 1 : 0) + 1;
 
   return (

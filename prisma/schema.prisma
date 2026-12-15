@@ -237,6 +237,10 @@ model Pointeur {
   deviceId   String?         @map("device_id")
   /// User-Agent du device enregistré (pour vérification)
   deviceInfo String?         @map("device_info")
+  /// Horodatage de la dernière tentative depuis un appareil non autorisé
+  alerteAppareilAt   DateTime? @map("alerte_appareil_at")
+  /// User-Agent de cette tentative, pour que le DG sache de quel type d'appareil elle venait
+  alerteAppareilInfo String?   @map("alerte_appareil_info")
   actif      Boolean         @default(true)
   createdAt  DateTime        @default(now()) @map("created_at")
   updatedAt  DateTime        @updatedAt @map("updated_at")

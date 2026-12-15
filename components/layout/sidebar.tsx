@@ -35,21 +35,24 @@ const pointageItems = [
 export default function Sidebar() {
   const pathname = usePathname();
   const signOut = useSignOut();
-  const [isDg, setIsDg] = useState(false);
-  const [pointeurHref, setPointeurHref] = useState<string | null>(null);
+  const [role, setRole] = useState<"dg" | "pointeur" | "facturation" | null>(null);
 
   useEffect(() => {
-    getCurrentUserRole().then((role) => {
-      if (role === "dg") setIsDg(true);
-      else if (role === "pointeur") setPointeurHref("/pointage");
-    });
+    getCurrentUserRole().then(setRole);
   }, []);
 
-  const items = [
-    ...(isDg ? [{ href: "/suivi", label: "Tableau de bord", icon: Gauge }] : []),
-    ...facturationItems,
-    ...(isDg ? pointageItems : []),
-  ];
+  const isDg = role === "dg";
+  const isPointeur = role === "pointeur";
+
+  const items = isPointeur
+    ? []
+    : [
+        ...(isDg ? [{ href: "/suivi", label: "Tableau de bord", icon: Gauge }] : []),
+        ...facturationItems,
+        ...(isDg ? pointageItems : []),
+      ];
+
+  const pointeurHref = isPointeur ? "/pointage" : null;
 
   return (
     <aside className="fixed inset-y-0 left-0 hidden w-[248px] flex-col overflow-y-auto bg-[#172238] px-7 py-8 text-white lg:flex">

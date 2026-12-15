@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { Calendar, ChevronLeft, ChevronRight, FileText, MapPin, Plus, Truck, TrendingUp, User, Users, Wallet } from "lucide-react";
+import { Calendar, ChevronLeft, ChevronRight, FileText, MapPin, Plus, ShieldAlert, Truck, TrendingUp, User, Users, Wallet } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getDashboardMetrics, getMonthlyRevenueSeries, type DashboardMetrics } from "@/app/actions/billing";
 import RevenueChart, { type RevenuePoint } from "@/components/dashboard/revenue-chart";
-import { getPointageDashboard, getCurrentUserName, listCarrieres } from "@/app/actions/pointage";
+import { accuserAlerteAppareil, getPointageDashboard, getCurrentUserName, listCarrieres } from "@/app/actions/pointage";
 import { invoiceStatusStyles } from "@/lib/invoice";
 import { formatCfa } from "@/lib/format";
 import { useRealtimeRotations } from "@/lib/supabase/use-realtime-rotations";
@@ -274,6 +274,34 @@ export default function Home() {
                 <p className="mt-1 text-xs text-[#6f7885]">Grands camions</p>
               </div>
             </div>
+
+            {/* Appareil non autorisé — un pointeur a essayé de pointer depuis un 2e téléphone */}
+            {pt && pt.alertesAppareil.length > 0 && (
+              <div className="mb-5 space-y-2">
+                {pt.alertesAppareil.map((alerte) => (
+                  <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#f3c9c9] bg-[#fdf2f2] p-4" key={alerte.id}>
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#a33a3a]/10">
+                        <ShieldAlert className="text-[#a33a3a]" size={18} />
+                      </div>
+                      <div>
+                        <p className="text-sm font-bold text-[#a33a3a]">Appareil non autorisé — {alerte.nom}</p>
+                        <p className="text-xs text-[#b05a5a]">
+                          Tentative le {alerte.heure}{alerte.deviceInfo ? ` depuis un appareil inhabituel` : ""}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      className="shrink-0 rounded-xl bg-white px-3 py-2 text-xs font-bold text-[#a33a3a] shadow-sm transition hover:bg-[#fdf2f2]"
+                      onClick={() => accuserAlerteAppareil(alerte.id).then(() => loadPt())}
+                      type="button"
+                    >
+                      Marquer comme vu
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* #4 — Non facturé */}
             {pt && pt.totalNonFacturees > 0 && (

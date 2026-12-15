@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+/* Manual, class-based dark mode — opted into only by the pointeur app via
+   a `.dark` class on <html>, toggled from the Profil screen. The rest of
+   the app never sets this class, so facturation/DG pages are unaffected. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   --background: #f5f4f0;
   --foreground: #172238;

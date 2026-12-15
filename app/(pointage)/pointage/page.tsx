@@ -1,9 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Clock, CloudOff, Loader2, MapPin, MapPinOff, Truck, Upload, X } from "lucide-react";
-import { enregistrerRotation, getMesRotationsAujourdhui, getRotationFormOptions } from "@/app/actions/pointage";
+import { AlertCircle, Check, ChevronDown, Clock, CloudOff, Loader2, MapPin, MapPinOff, Search, Trash2, Truck, Undo2, Upload, X } from "lucide-react";
+import { annulerMaRotation, enregistrerRotation, getMesRotationsAujourdhui, getRotationFormOptions } from "@/app/actions/pointage";
 import { useOfflineSync, useServiceWorker } from "@/lib/offline/use-offline";
+
+const ANNULATION_SECONDES = 30;
+/** Flag inactivity only during a plausible work window, and only after a
+ * meaningful gap — avoids nagging right after login or late at night. */
+const INACTIVITE_HEURE_DEBUT = 6;
+const INACTIVITE_HEURE_FIN = 19;
+const INACTIVITE_SEUIL_MS = 2 * 60 * 60 * 1000;
 
 type Options = Awaited<ReturnType<typeof getRotationFormOptions>>;
 type Camion = Options["camions"][number];
@@ -25,10 +32,10 @@ function useSavedSociete() {
 
 function GpsIndicator({ status }: { status: "searching" | "ok" | "denied" | "unavailable" }) {
   const styles = {
-    ok: "bg-[#e5f4ed] text-[#21744d]",
-    searching: "bg-[#fff1df] text-[#a95b16] animate-pulse",
-    denied: "bg-[#fdf2f2] text-[#a33a3a]",
-    unavailable: "bg-[#fdf2f2] text-[#a33a3a]",
+    ok: "bg-[#e5f4ed] text-[#21744d] dark:bg-[#21744d]/20 dark:text-[#5fc996]",
+    searching: "bg-[#fff1df] text-[#a95b16] animate-pulse dark:bg-[#a95b16]/20 dark:text-[#e8a85c]",
+    denied: "bg-[#fdf2f2] text-[#a33a3a] dark:bg-[#a33a3a]/20 dark:text-[#e08080]",
+    unavailable: "bg-[#fdf2f2] text-[#a33a3a] dark:bg-[#a33a3a]/20 dark:text-[#e08080]",
   };
   const labels = { ok: "GPS", searching: "GPS…", denied: "GPS refusé", unavailable: "GPS indispo." };
   const Icon = status === "denied" || status === "unavailable" ? MapPinOff : MapPin;
@@ -42,21 +49,70 @@ function GpsIndicator({ status }: { status: "searching" | "ok" | "denied" | "una
 
 export default function SaisieRotationPage() {
   useServiceWorker();
-  const { online, pendingCount, syncing, queueRotation } = useOfflineSync();
+  const { online, pendingCount, pendingItems, syncing, queueRotation, discardPending } = useOfflineSync();
   const [options, setOptions] = useState<Options | null>(null);
   const [rotations, setRotations] = useState<Rotation[]>([]);
   const [societeFiltre, setSocieteFiltre] = useSavedSociete();
+  const [recherche, setRecherche] = useState("");
   const [camionId, setCamionId] = useState("");
   const [carriereId, setCarriereId] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [confirmation, setConfirmation] = useState<{ matricule: string; numeroRotation: number } | null>(null);
+  const [confirmation, setConfirmation] = useState<{ id: string; matricule: string; numeroRotation: number } | null>(null);
+  const [annulationSecondes, setAnnulationSecondes] = useState(0);
+  const [annulationEnCours, setAnnulationEnCours] = useState(false);
   const [offlineConfirmation, setOfflineConfirmation] = useState<string | null>(null);
   const [gpsStatus, setGpsStatus] = useState<"searching" | "ok" | "denied" | "unavailable">("searching");
   const [tappedId, setTappedId] = useState("");
+  const [rappelInactiviteVu, setRappelInactiviteVu] = useState(false);
+  const [maintenant, setMaintenant] = useState(() => Date.now());
   const confirmTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const countdownTimer = useRef<ReturnType<typeof setInterval>>(undefined);
   const carriereRef = useRef<HTMLSelectElement>(null);
+  // Kept current by a background watch (below) instead of requested fresh on
+  // every tap — a tap reads this synchronously, so submitting never blocks
+  // on a multi-second GPS fix.
+  const positionRef = useRef<{ latitude: number; longitude: number } | null>(null);
+
+  // Re-check the inactivity window every minute instead of once on mount —
+  // a pointeur can leave the app open for hours.
+  useEffect(() => {
+    const id = setInterval(() => setMaintenant(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => () => clearInterval(countdownTimer.current), []);
+
+  function startAnnulationCountdown() {
+    clearInterval(countdownTimer.current);
+    setAnnulationSecondes(ANNULATION_SECONDES);
+    countdownTimer.current = setInterval(() => {
+      setAnnulationSecondes((s) => {
+        if (s <= 1) {
+          clearInterval(countdownTimer.current);
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+  }
+
+  async function handleAnnuler(rotationId: string) {
+    setAnnulationEnCours(true);
+    try {
+      await annulerMaRotation(rotationId);
+      setRotations((prev) => prev.filter((r) => r.id !== rotationId));
+      setConfirmation(null);
+      clearInterval(countdownTimer.current);
+      setAnnulationSecondes(0);
+      clearTimeout(confirmTimer.current);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Impossible d'annuler cette rotation.");
+    } finally {
+      setAnnulationEnCours(false);
+    }
+  }
 
   useEffect(() => {
     Promise.all([getRotationFormOptions(), getMesRotationsAujourdhui()])
@@ -73,20 +129,44 @@ export default function SaisieRotationPage() {
       .finally(() => setLoading(false));
 
     if ("geolocation" in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        () => setGpsStatus("ok"),
+      const watchId = navigator.geolocation.watchPosition(
+        (position) => {
+          positionRef.current = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+          setGpsStatus("ok");
+        },
         (err) => setGpsStatus(err.code === err.PERMISSION_DENIED ? "denied" : "unavailable"),
-        { timeout: 5000 },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 15_000 },
       );
+      return () => navigator.geolocation.clearWatch(watchId);
     } else {
       setGpsStatus("unavailable");
     }
   }, []);
 
   const societes = [...new Set((options?.camions ?? []).map((c) => c.societeNom))].sort();
-  const camionsFiltres = (options?.camions ?? []).filter((c) => !societeFiltre || c.societeNom === societeFiltre);
+  const rechercheNorm = recherche.trim().toLowerCase();
+  const camionsFiltres = (options?.camions ?? []).filter(
+    (c) =>
+      (!societeFiltre || c.societeNom === societeFiltre) &&
+      (!rechercheNorm || c.matricule.toLowerCase().includes(rechercheNorm)),
+  );
   const lastRotation = rotations[0];
   const carriereReady = !!(options?.carriereId || carriereId);
+
+  const heureActuelle = new Date(maintenant).getHours();
+  const dansLaPlageTravail = heureActuelle >= INACTIVITE_HEURE_DEBUT && heureActuelle < INACTIVITE_HEURE_FIN;
+  let heuresDepuisDernier: number | null = null;
+  if (dansLaPlageTravail && !rappelInactiviteVu && carriereReady) {
+    if (lastRotation) {
+      const [h, m] = lastRotation.heure.split(":").map(Number);
+      const reference = new Date(maintenant);
+      reference.setHours(h, m, 0, 0);
+      const ecart = maintenant - reference.getTime();
+      if (ecart > INACTIVITE_SEUIL_MS) heuresDepuisDernier = Math.floor(ecart / 3_600_000);
+    } else if (heureActuelle >= INACTIVITE_HEURE_DEBUT + 2) {
+      heuresDepuisDernier = 0; // no rotation at all yet today, well into the work window
+    }
+  }
 
   const rotationsParCamion = new Map<string, number>();
   for (const r of rotations) {
@@ -112,22 +192,12 @@ export default function SaisieRotationPage() {
     setOfflineConfirmation(null);
     clearTimeout(confirmTimer.current);
 
-    let latitude: number | undefined;
-    let longitude: number | undefined;
-    try {
-      const position = await new Promise<GeolocationPosition>((resolve, reject) =>
-        navigator.geolocation.getCurrentPosition(resolve, reject, {
-          enableHighAccuracy: true,
-          timeout: 10_000,
-          maximumAge: 30_000,
-        }),
-      );
-      latitude = position.coords.latitude;
-      longitude = position.coords.longitude;
-      setGpsStatus("ok");
-    } catch {
-      // Server enforces GPS when carrière has coordinates configured.
-    }
+    // Read whatever the background watch already has — no blocking wait for
+    // a fresh fix. The server still enforces GPS proximity when the
+    // carrière has coordinates configured; a stale/missing fix surfaces as
+    // that server error instead of a multi-second spinner on every tap.
+    const latitude = positionRef.current?.latitude;
+    const longitude = positionRef.current?.longitude;
 
     const payload = {
       camionId: camion.id,
@@ -138,9 +208,10 @@ export default function SaisieRotationPage() {
 
     try {
       const result = await enregistrerRotation(payload);
-      setConfirmation({ matricule: camion.matricule, numeroRotation: result.numeroRotation });
+      setConfirmation({ id: result.id, matricule: camion.matricule, numeroRotation: result.numeroRotation });
+      startAnnulationCountdown();
       const newRotation: Rotation = {
-        id: crypto.randomUUID(),
+        id: result.id,
         matricule: camion.matricule,
         type: camion.type,
         societeNom: camion.societeNom,
@@ -151,8 +222,9 @@ export default function SaisieRotationPage() {
       };
       setRotations((prev) => [newRotation, ...prev]);
       setCamionId("");
+      setRappelInactiviteVu(false);
       try { navigator.vibrate?.(100); } catch { /* noop */ }
-      confirmTimer.current = setTimeout(() => setConfirmation(null), 5000);
+      confirmTimer.current = setTimeout(() => setConfirmation(null), ANNULATION_SECONDES * 1000);
     } catch (err) {
       const isNetworkError = !navigator.onLine || (err instanceof TypeError && err.message.includes("fetch"));
       if (isNetworkError) {
@@ -173,9 +245,14 @@ export default function SaisieRotationPage() {
 
   if (loading) {
     return (
-      <main className="flex min-h-dvh flex-col items-center justify-center gap-3 px-4">
-        <div className="h-10 w-10 animate-spin rounded-full border-4 border-[#e4e3dd] border-t-[#e8712b]" />
-        <p className="text-sm text-[#6f7885]">Chargement…</p>
+      <main className="flex min-h-dvh flex-col gap-4 px-4 pb-4 pt-5 sm:px-8">
+        <div className="h-[168px] animate-pulse rounded-2xl bg-[#e4e3dd] dark:bg-white/5 sm:h-[188px]" />
+        <div className="h-11 animate-pulse rounded-xl bg-[#e4e3dd] dark:bg-white/5" />
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div className="h-[90px] animate-pulse rounded-2xl bg-[#e4e3dd] dark:bg-white/5 sm:h-[100px]" key={i} />
+          ))}
+        </div>
       </main>
     );
   }
@@ -237,20 +314,20 @@ export default function SaisieRotationPage() {
       {/* ══════════ CARRIÈRE SELECT (prominent when not set) ══════════ */}
       {!options?.carriereFixe && (
         <div className={`mb-4 rounded-2xl border-2 p-3.5 transition-colors sm:p-4 ${
-          !carriereReady ? "border-[#e8712b] bg-[#fff7f2]" : "border-[#e4e3dd] bg-[#fbfaf7]"
+          !carriereReady ? "border-[#e8712b] bg-[#fff7f2] dark:bg-[#e8712b]/10" : "border-[#e4e3dd] bg-[#fbfaf7] dark:border-white/10 dark:bg-white/5"
         }`}>
           <div className="mb-2 flex items-center gap-1.5">
-            <MapPin size={14} className={`shrink-0 ${!carriereReady ? "text-[#e8712b]" : "text-[#6f7885]"}`} />
-            <span className={`text-[11px] font-bold uppercase leading-tight tracking-wide sm:text-xs ${!carriereReady ? "text-[#e8712b]" : "text-[#6f7885]"}`}>
+            <MapPin size={14} className={`shrink-0 ${!carriereReady ? "text-[#e8712b]" : "text-[#6f7885] dark:text-white/50"}`} />
+            <span className={`text-[11px] font-bold uppercase leading-tight tracking-wide sm:text-xs ${!carriereReady ? "text-[#e8712b]" : "text-[#6f7885] dark:text-white/50"}`}>
               {!carriereReady ? "Sélectionnez une carrière" : "Carrière"}
             </span>
           </div>
           <div className="relative">
             <select
-              className={`w-full appearance-none rounded-xl border bg-white px-3 py-3 pr-9 text-sm font-semibold outline-none transition sm:px-4 sm:py-3.5 sm:pr-10 ${
+              className={`w-full appearance-none rounded-xl border bg-white px-3 py-3 pr-9 text-sm font-semibold outline-none transition dark:bg-[#131b2c] dark:text-white sm:px-4 sm:py-3.5 sm:pr-10 ${
                 !carriereReady
                   ? "border-[#e8712b] text-[#172238] ring-2 ring-[#e8712b]/20"
-                  : "border-[#d9d8d1] text-[#172238]"
+                  : "border-[#d9d8d1] text-[#172238] dark:border-white/15 dark:text-white"
               }`}
               onChange={(e) => { setCarriereId(e.target.value); setError(""); }}
               ref={carriereRef}
@@ -261,45 +338,103 @@ export default function SaisieRotationPage() {
                 <option key={c.id} value={c.id}>{c.nom}</option>
               ))}
             </select>
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#6f7885]" size={18} />
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#6f7885] dark:text-white/50" size={18} />
           </div>
         </div>
       )}
 
       {/* ══════════ OFFLINE BANNER ══════════ */}
       {!online && (
-        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#f5dba8] bg-[#fff8ea] p-3 text-[#8a6118] sm:gap-3 sm:p-4">
+        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#f5dba8] bg-[#fff8ea] p-3 text-[#8a6118] dark:border-[#8a6118]/40 dark:bg-[#8a6118]/15 dark:text-[#e8c177] sm:gap-3 sm:p-4">
           <CloudOff size={16} className="shrink-0" />
           <p className="flex-1 text-[13px] font-semibold leading-tight sm:text-sm">Mode hors-ligne — envoi au retour du réseau</p>
         </div>
       )}
 
       {pendingCount > 0 && (
-        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#d1d9e8] bg-[#eef2f9] p-3 text-[#3b5998] sm:gap-3 sm:p-4">
-          {syncing ? <Loader2 size={16} className="shrink-0 animate-spin" /> : <Upload size={16} className="shrink-0" />}
+        <div className="mb-3 overflow-hidden rounded-2xl border border-[#d1d9e8] bg-[#eef2f9] text-[#3b5998] dark:border-[#3b5998]/40 dark:bg-[#3b5998]/15 dark:text-[#9fb4e0]">
+          <div className="flex items-center gap-2.5 p-3 sm:gap-3 sm:p-4">
+            {syncing ? <Loader2 size={16} className="shrink-0 animate-spin" /> : <Upload size={16} className="shrink-0" />}
+            <p className="flex-1 text-[13px] font-semibold leading-tight sm:text-sm">
+              {syncing
+                ? "Synchronisation en cours…"
+                : `${pendingCount} rotation${pendingCount > 1 ? "s" : ""} en attente d'envoi`}
+            </p>
+          </div>
+          {!syncing && pendingItems.length > 0 && (
+            <ul className="divide-y divide-[#3b5998]/15 border-t border-[#3b5998]/15">
+              {pendingItems.map((item) => {
+                const matricule = options?.camions.find((c) => c.id === item.camionId)?.matricule ?? "Camion";
+                return (
+                  <li className="flex items-center justify-between gap-2 px-3 py-2 text-xs sm:px-4" key={item.id}>
+                    <span className="font-semibold">
+                      {matricule} — {new Date(item.timestamp).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                    <button
+                      className="shrink-0 rounded-full p-1 text-[#3b5998] transition active:scale-90 dark:text-[#9fb4e0]"
+                      onClick={() => discardPending(item.id)}
+                      title="Retirer de la file d'attente"
+                      type="button"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* ══════════ RAPPEL D'INACTIVITÉ ══════════ */}
+      {heuresDepuisDernier !== null && (
+        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#f5dba8] bg-[#fff8ea] p-3 text-[#8a6118] dark:border-[#8a6118]/40 dark:bg-[#8a6118]/15 dark:text-[#e8c177] sm:gap-3 sm:p-4">
+          <AlertCircle size={16} className="shrink-0" />
           <p className="flex-1 text-[13px] font-semibold leading-tight sm:text-sm">
-            {syncing
-              ? "Synchronisation en cours…"
-              : `${pendingCount} rotation${pendingCount > 1 ? "s" : ""} en attente d'envoi`}
+            {heuresDepuisDernier === 0
+              ? "Aucun pointage enregistré aujourd'hui. Tout va bien ?"
+              : `Aucun pointage depuis ${heuresDepuisDernier}h. Tout va bien ?`}
           </p>
+          <button className="shrink-0" onClick={() => setRappelInactiviteVu(true)} type="button"><X size={14} /></button>
         </div>
       )}
 
       {/* ══════════ FEEDBACK ══════════ */}
       {confirmation && (
-        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#bfe7d2] bg-[#f1fbf5] p-3 text-[#21744d] sm:gap-3 sm:p-4">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#21744d] sm:h-8 sm:w-8">
-            <Check size={14} className="text-white" />
+        <div className="mb-3 overflow-hidden rounded-2xl border border-[#bfe7d2] bg-[#f1fbf5] text-[#21744d] dark:border-[#21744d]/40 dark:bg-[#21744d]/15 dark:text-[#8fd9ad]">
+          <div className="flex items-center gap-2.5 p-3 sm:gap-3 sm:p-4">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#21744d] sm:h-8 sm:w-8">
+              <Check size={14} className="text-white" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-bold sm:text-sm">Rotation N°{confirmation.numeroRotation}</p>
+              <p className="truncate text-[11px] sm:text-xs">{confirmation.matricule} enregistré</p>
+            </div>
+            {annulationSecondes > 0 && (
+              <button
+                className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#21744d] px-3 py-1.5 text-[11px] font-bold text-white transition active:scale-95 disabled:opacity-60 sm:text-xs"
+                disabled={annulationEnCours}
+                onClick={() => handleAnnuler(confirmation.id)}
+                type="button"
+              >
+                {annulationEnCours ? <Loader2 size={12} className="animate-spin" /> : <Undo2 size={12} />}
+                Annuler ({annulationSecondes}s)
+              </button>
+            )}
+            <button className="shrink-0" onClick={() => setConfirmation(null)} type="button"><X size={14} /></button>
           </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-[13px] font-bold sm:text-sm">Rotation N°{confirmation.numeroRotation}</p>
-            <p className="truncate text-[11px] sm:text-xs">{confirmation.matricule} enregistré</p>
-          </div>
-          <button className="shrink-0" onClick={() => setConfirmation(null)} type="button"><X size={14} /></button>
+          {annulationSecondes > 0 && (
+            <div className="h-1 bg-[#21744d]/15 dark:bg-[#21744d]/25">
+              <div
+                className="h-full bg-[#21744d] transition-all duration-1000 ease-linear"
+                style={{ width: `${(annulationSecondes / ANNULATION_SECONDES) * 100}%` }}
+              />
+            </div>
+          )}
         </div>
       )}
       {offlineConfirmation && (
-        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#f5dba8] bg-[#fff8ea] p-3 text-[#8a6118] sm:gap-3 sm:p-4">
+        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#f5dba8] bg-[#fff8ea] p-3 text-[#8a6118] dark:border-[#8a6118]/40 dark:bg-[#8a6118]/15 dark:text-[#e8c177] sm:gap-3 sm:p-4">
           <CloudOff size={14} className="shrink-0" />
           <div className="min-w-0 flex-1">
             <p className="text-[13px] font-bold sm:text-sm">Enregistré localement</p>
@@ -309,7 +444,7 @@ export default function SaisieRotationPage() {
         </div>
       )}
       {error && (
-        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#f3c9c9] bg-[#fdf2f2] p-3 text-[#a33a3a] sm:gap-3 sm:p-4">
+        <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#f3c9c9] bg-[#fdf2f2] p-3 text-[#a33a3a] dark:border-[#a33a3a]/40 dark:bg-[#a33a3a]/15 dark:text-[#e5a0a0] sm:gap-3 sm:p-4">
           <p className="flex-1 text-[13px] leading-tight sm:text-sm">{error}</p>
           <button className="shrink-0" onClick={() => setError("")} type="button"><X size={14} /></button>
         </div>
@@ -317,18 +452,41 @@ export default function SaisieRotationPage() {
 
       {/* ══════════ SAISIE RAPIDE ══════════ */}
       <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-sm font-bold text-[#172238]">
+        <h2 className="text-sm font-bold text-[#172238] dark:text-white">
           Tap un camion pour pointer
         </h2>
-        <span className="text-xs text-[#6f7885]">{camionsFiltres.length} camion{camionsFiltres.length > 1 ? "s" : ""}</span>
+        <span className="text-xs text-[#6f7885] dark:text-white/50">{camionsFiltres.length} camion{camionsFiltres.length > 1 ? "s" : ""}</span>
       </div>
+
+      {/* Search by matricule — useful once the fleet grows past a dozen trucks */}
+      {(options?.camions.length ?? 0) > 6 && (
+        <div className="relative mb-3">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6f7885] dark:text-white/40" size={16} />
+          <input
+            className="w-full rounded-xl border border-[#d9d8d1] bg-white py-2.5 pl-10 pr-9 text-sm font-medium text-[#172238] outline-none transition focus:border-[#e8712b] dark:border-white/15 dark:bg-[#131b2c] dark:text-white"
+            onChange={(e) => setRecherche(e.target.value)}
+            placeholder="Rechercher un matricule…"
+            type="text"
+            value={recherche}
+          />
+          {recherche && (
+            <button
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6f7885] dark:text-white/40"
+              onClick={() => setRecherche("")}
+              type="button"
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Société filter chips */}
       {societes.length > 1 && (
         <div className="mb-4 flex gap-2 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <button
             className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold transition ${
-              !societeFiltre ? "bg-[#172238] text-white shadow-md" : "bg-white text-[#6f7885] shadow-sm"
+              !societeFiltre ? "bg-[#172238] text-white shadow-md dark:bg-[#e8712b]" : "bg-white text-[#6f7885] shadow-sm dark:bg-white/10 dark:text-white/60"
             }`}
             onClick={() => setSocieteFiltre("")}
             type="button"
@@ -338,7 +496,7 @@ export default function SaisieRotationPage() {
           {societes.map((nom) => (
             <button
               className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold transition ${
-                societeFiltre === nom ? "bg-[#172238] text-white shadow-md" : "bg-white text-[#6f7885] shadow-sm"
+                societeFiltre === nom ? "bg-[#172238] text-white shadow-md dark:bg-[#e8712b]" : "bg-white text-[#6f7885] shadow-sm dark:bg-white/10 dark:text-white/60"
               }`}
               key={nom}
               onClick={() => setSocieteFiltre(nom)}
@@ -352,8 +510,8 @@ export default function SaisieRotationPage() {
 
       {/* Camion grid — large touch targets */}
       {camionsFiltres.length === 0 ? (
-        <p className="rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7] p-8 text-center text-sm text-[#6f7885]">
-          Aucun camion actif{societeFiltre ? ` pour ${societeFiltre}` : ""}.
+        <p className="rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7] p-8 text-center text-sm text-[#6f7885] dark:border-white/10 dark:bg-white/5 dark:text-white/50">
+          {recherche ? "Aucun camion ne correspond à cette recherche." : `Aucun camion actif${societeFiltre ? ` pour ${societeFiltre}` : ""}.`}
         </p>
       ) : (
         <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
@@ -363,14 +521,14 @@ export default function SaisieRotationPage() {
             const count = rotationsParCamion.get(camion.matricule) ?? 0;
             return (
               <button
-                className={`relative flex min-h-[90px] flex-col items-center justify-center gap-1 rounded-2xl border-2 p-2.5 text-center transition-all duration-150 select-none sm:min-h-[100px] sm:p-3 ${
+                className={`relative flex min-h-[94px] flex-col items-center justify-center gap-1 rounded-2xl border-2 p-2.5 text-center transition-all duration-150 select-none sm:min-h-[104px] sm:p-3 ${
                   isSubmitting
-                    ? "scale-[0.95] border-[#e8712b] bg-[#fff7f2] shadow-lg"
+                    ? "scale-[0.95] border-[#e8712b] bg-[#fff7f2] shadow-lg dark:bg-[#e8712b]/10"
                     : justTapped
-                      ? "scale-[0.97] border-[#e8712b] bg-[#fff7f2]"
+                      ? "scale-[0.97] border-[#e8712b] bg-[#fff7f2] dark:bg-[#e8712b]/10"
                       : !carriereReady
-                        ? "border-[#e4e3dd] bg-[#f5f4f0] opacity-60"
-                        : "border-[#e4e3dd] bg-white shadow-sm active:scale-[0.95] active:border-[#e8712b] active:bg-[#fff7f2] active:shadow-lg"
+                        ? "border-[#e4e3dd] bg-[#f5f4f0] opacity-60 dark:border-white/10 dark:bg-white/5"
+                        : "border-[#e4e3dd] bg-white shadow-sm active:scale-[0.95] active:border-[#e8712b] active:bg-[#fff7f2] active:shadow-lg dark:border-white/10 dark:bg-[#131b2c] dark:active:bg-[#e8712b]/10"
                 }`}
                 disabled={submitting}
                 key={camion.id}
@@ -385,24 +543,30 @@ export default function SaisieRotationPage() {
                 )}
 
                 <Truck
-                  className={camion.type === "GRAND" ? "text-[#172238]" : "text-[#e8712b]"}
+                  className={camion.type === "GRAND" ? "text-[#172238] dark:text-white/80" : "text-[#e8712b]"}
                   size={camion.type === "GRAND" ? 32 : 26}
                 />
-                <span className="text-sm font-bold text-[#172238]">{camion.matricule}</span>
+                <span className="text-sm font-bold text-[#172238] dark:text-white">{camion.matricule}</span>
                 <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
                   camion.type === "PETIT"
-                    ? "bg-[#fff1df] text-[#a95b16]"
-                    : "bg-[#eceef1] text-[#67717c]"
+                    ? "bg-[#fff1df] text-[#a95b16] dark:bg-[#a95b16]/20 dark:text-[#e8a85c]"
+                    : "bg-[#eceef1] text-[#67717c] dark:bg-white/10 dark:text-white/60"
                 }`}>
                   {camion.type === "PETIT" ? "Petit" : "Grand"}
                 </span>
                 {!societeFiltre && societes.length > 1 && (
-                  <span className="text-[10px] text-[#6f7885]">{camion.societeNom}</span>
+                  <span className="text-[10px] text-[#6f7885] dark:text-white/40">{camion.societeNom}</span>
+                )}
+                {camion.dernierPassage && (
+                  <span className="flex items-center gap-1 text-[9px] text-[#6f7885] dark:text-white/40">
+                    <Clock size={9} />
+                    {camion.dernierPassage}
+                  </span>
                 )}
 
                 {/* Loading overlay */}
                 {isSubmitting && (
-                  <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-white/80 backdrop-blur-[2px]">
+                  <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-white/80 backdrop-blur-[2px] dark:bg-[#131b2c]/80">
                     <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-[#e4e3dd] border-t-[#e8712b]" />
                   </div>
                 )}

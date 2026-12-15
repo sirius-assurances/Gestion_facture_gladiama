@@ -13,6 +13,9 @@ import { generateFacturePointagePdfBuffer } from "@/lib/pdf/pointage-server";
 
 const TEMPS_MIN_ENTRE_ROTATIONS_MS = 15 * 60 * 1000;
 const DEVICE_COOKIE = "pointage_device_id";
+/** Self-service undo window — long enough to catch a mis-tap, short enough
+ * that it can't be used to erase a rotation after the fact. */
+const FENETRE_ANNULATION_MS = 30 * 1000;
 
 async function requireUser() {
   const supabase = await createSupabaseServerClient();
@@ -281,7 +284,18 @@ export async function listPointeurs() {
     deviceInfo: pointeur.deviceInfo ?? undefined,
     hasDevice: Boolean(pointeur.deviceId),
     actif: pointeur.actif,
+    alerteAppareilAt: pointeur.alerteAppareilAt?.toISOString(),
+    alerteAppareilInfo: pointeur.alerteAppareilInfo ?? undefined,
   }));
+}
+
+/** Clears a flagged device-mismatch alert once the DG has looked into it. */
+export async function accuserAlerteAppareil(id: string) {
+  await requireRole(["dg"]);
+  await prisma.pointeur.update({
+    where: { id: z.string().min(1).parse(id) },
+    data: { alerteAppareilAt: null, alerteAppareilInfo: null },
+  });
 }
 
 export async function createPointeur(input: z.infer<typeof pointeurInputSchema>) {
@@ -333,7 +347,19 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
   const pointeur = await getPointeurFromSession();
   const { deviceId, deviceInfo } = await getOrCreateDeviceId();
 
+  // A device mismatch means someone is attempting to pointer from a second
+  // phone on this account. Flag it on the Pointeur row before rejecting, so
+  // the DG sees it on their next dashboard visit instead of only hearing
+  // about it if the real pointeur happens to mention it.
+  async function flagSuspiciousDevice() {
+    await prisma.pointeur.update({
+      where: { id: pointeur.id },
+      data: { alerteAppareilAt: new Date(), alerteAppareilInfo: deviceInfo },
+    });
+  }
+
   if (pointeur.deviceId && pointeur.deviceId !== deviceId) {
+    await flagSuspiciousDevice();
     throw new Error("Appareil non autorisé pour ce compte. Contactez le DG pour réinitialiser l'appareil.");
   }
 
@@ -345,6 +371,7 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
     const enrolledFamily = deviceFamily(pointeur.deviceInfo);
     const currentFamily = deviceFamily(deviceInfo);
     if (enrolledFamily !== "other" && currentFamily !== "other" && enrolledFamily !== currentFamily) {
+      await flagSuspiciousDevice();
       throw new Error("Appareil non autorisé pour ce compte. Contactez le DG pour réinitialiser l'appareil.");
     }
   }
@@ -422,14 +449,33 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
 
 export async function getRotationFormOptions() {
   const pointeur = await getPointeurFromSession();
-  const [camions, carrieres] = await Promise.all([
+  const today = startOfDay(new Date());
+  const [camions, carrieres, rotationsAujourdhui] = await Promise.all([
     prisma.camion.findMany({
       where: { actif: true },
       include: { societe: { select: { nom: true, actif: true } } },
       orderBy: { matricule: "asc" },
     }),
     pointeur.carriereId ? Promise.resolve([]) : prisma.carriere.findMany({ where: { actif: true }, orderBy: { nom: "asc" } }),
+    // Last pointage today per camion, across all pointeurs — shown on the
+    // camion card so a pointeur can spot "this truck already passed 10 min
+    // ago" before tapping it again by mistake.
+    prisma.rotation.findMany({
+      where: { dateRotation: { gte: today }, statut: "VALIDE" },
+      select: { camionId: true, dateRotation: true },
+      orderBy: { dateRotation: "desc" },
+    }),
   ]);
+
+  const dernierPassage = new Map<string, string>();
+  for (const rotation of rotationsAujourdhui) {
+    if (!dernierPassage.has(rotation.camionId)) {
+      dernierPassage.set(
+        rotation.camionId,
+        rotation.dateRotation.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }),
+      );
+    }
+  }
 
   return {
     pointeurNom: `${pointeur.prenom} ${pointeur.nom}`,
@@ -440,7 +486,74 @@ export async function getRotationFormOptions() {
     carrieres: carrieres.map((carriere) => ({ id: carriere.id, nom: carriere.nom })),
     camions: camions
       .filter((camion) => camion.societe.actif)
-      .map((camion) => ({ id: camion.id, matricule: camion.matricule, type: camion.type, societeNom: camion.societe.nom })),
+      .map((camion) => ({
+        id: camion.id,
+        matricule: camion.matricule,
+        type: camion.type,
+        societeNom: camion.societe.nom,
+        dernierPassage: dernierPassage.get(camion.id),
+      })),
+  };
+}
+
+/**
+ * Self-service undo for a mis-tap. Narrower than the DG's contester/annuler
+ * flow on purpose: only the rotation's own author, only their own most
+ * recent rotation, only within FENETRE_ANNULATION_MS, and only if it hasn't
+ * already been billed. Past that window it's immutable to the pointeur —
+ * any later correction goes through the DG.
+ */
+export async function annulerMaRotation(rotationId: string) {
+  const id = z.string().min(1).parse(rotationId);
+  const pointeur = await getPointeurFromSession();
+
+  const rotation = await prisma.rotation.findUnique({ where: { id } });
+  if (!rotation || rotation.pointeurId !== pointeur.id) {
+    throw new Error("Rotation introuvable.");
+  }
+  if (rotation.statut !== "VALIDE" || rotation.factureId) {
+    throw new Error("Cette rotation ne peut plus être annulée. Contactez le DG.");
+  }
+  const ecart = Date.now() - rotation.createdAt.getTime();
+  if (ecart > FENETRE_ANNULATION_MS) {
+    throw new Error("Délai d'annulation dépassé. Contactez le DG pour corriger cette rotation.");
+  }
+
+  await prisma.rotation.delete({ where: { id } });
+}
+
+export async function getMonProfil() {
+  const pointeur = await getPointeurFromSession();
+  const today = startOfDay(new Date());
+  const dow = today.getDay();
+  const lundi = new Date(today);
+  lundi.setDate(today.getDate() - ((dow + 6) % 7));
+
+  const [carriere, rotationsSemaine, dg] = await Promise.all([
+    pointeur.carriereId ? prisma.carriere.findUnique({ where: { id: pointeur.carriereId } }) : null,
+    prisma.rotation.findMany({
+      where: { pointeurId: pointeur.id, dateRotation: { gte: lundi }, statut: "VALIDE" },
+      select: { camion: { select: { type: true } } },
+    }),
+    prisma.pointeur.findFirst({ where: { role: "DG", actif: true }, select: { telephone: true, email: true } }),
+  ]);
+
+  return {
+    nom: pointeur.nom,
+    prenom: pointeur.prenom,
+    email: pointeur.email,
+    telephone: pointeur.telephone ?? undefined,
+    role: pointeur.role,
+    carriereNom: carriere?.nom,
+    hasDevice: Boolean(pointeur.deviceId),
+    deviceInfo: pointeur.deviceInfo ?? undefined,
+    semaine: {
+      total: rotationsSemaine.length,
+      petits: rotationsSemaine.filter((r) => r.camion.type === "PETIT").length,
+      grands: rotationsSemaine.filter((r) => r.camion.type === "GRAND").length,
+    },
+    dgTelephone: dg?.telephone ?? undefined,
+    dgEmail: dg?.email ?? undefined,
   };
 }
 
@@ -677,7 +790,7 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
     ...(parsed?.carriereId ? { carriereId: parsed.carriereId } : {}),
   };
 
-  const [rotationsJour, societes, facturesEnAttente, pointeursActifs, topCamionsRaw] = await Promise.all([
+  const [rotationsJour, societes, facturesEnAttente, pointeursActifs, topCamionsRaw, pointeursAlertes] = await Promise.all([
     prisma.rotation.findMany({
       where: rotationWhere,
       include: {
@@ -705,6 +818,11 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
       _count: { _all: true },
       orderBy: { _count: { camionId: "desc" } },
       take: 5,
+    }),
+    prisma.pointeur.findMany({
+      where: { alerteAppareilAt: { not: null } },
+      select: { id: true, nom: true, prenom: true, alerteAppareilAt: true, alerteAppareilInfo: true },
+      orderBy: { alerteAppareilAt: "desc" },
     }),
   ]);
 
@@ -783,6 +901,12 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
     totalChargements: rotationsJour.length,
     chiffreAffaires,
     parSociete: detailSocietes,
+    alertesAppareil: pointeursAlertes.map((p) => ({
+      id: p.id,
+      nom: `${p.prenom} ${p.nom}`,
+      heure: p.alerteAppareilAt!.toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+      deviceInfo: p.alerteAppareilInfo ?? undefined,
+    })),
     dernieresRotations: rotationsJour.slice(0, 15).map((rotation) => ({
       id: rotation.id,
       matricule: rotation.camion.matricule,
