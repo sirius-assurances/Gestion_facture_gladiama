@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 /**
- * Subscribes to INSERT events on pointage.rotation via Supabase Realtime.
+ * Subscribes to INSERT events on pointage.rotations via Supabase Realtime.
  * Calls `onNewRotation` each time a row is inserted, letting the consumer
  * refresh its data without polling.  Falls back gracefully if Realtime is
  * unavailable (the 30s polling in the dashboard still works).
@@ -22,7 +22,7 @@ export function useRealtimeRotations(onNewRotation: () => void) {
         .channel("dashboard-rotations")
         .on(
           "postgres_changes",
-          { event: "INSERT", schema: "pointage", table: "rotation" },
+          { event: "INSERT", schema: "pointage", table: "rotations" },
           () => cbRef.current(),
         )
         .subscribe();

@@ -23,6 +23,7 @@ export function useOfflineSync() {
   const online = useOnlineStatus();
   const [pendingCount, setPendingCount] = useState(0);
   const [pendingItems, setPendingItems] = useState<PendingRotation[]>([]);
+  const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [syncing, setSyncing] = useState(false);
   const syncInProgress = useRef(false);
 
@@ -36,6 +37,10 @@ export function useOfflineSync() {
 
   const discardPending = useCallback(async (id: string) => {
     await removePendingRotation(id);
+    setSyncErrors((prev) => {
+      const { [id]: _removed, ...rest } = prev;
+      return rest;
+    });
     await refreshCount();
   }, [refreshCount]);
 
@@ -52,10 +57,23 @@ export function useOfflineSync() {
             carriereId: p.carriereId,
             latitude: p.latitude,
             longitude: p.longitude,
+            clientTimestamp: p.timestamp,
           });
           await removePendingRotation(p.id);
-        } catch {
-          break;
+          setSyncErrors((prev) => {
+            const { [p.id]: _done, ...rest } = prev;
+            return rest;
+          });
+        } catch (err) {
+          // A network drop mid-sync: stop here and resume on reconnect, the
+          // rest of the queue is untouched. A business rejection (device,
+          // "trop rapprochée"…): record it against this item and keep going,
+          // so one bad rotation never blocks the ones behind it.
+          if (!navigator.onLine) break;
+          setSyncErrors((prev) => ({
+            ...prev,
+            [p.id]: err instanceof Error ? err.message : "Échec de l'envoi.",
+          }));
         }
       }
     } finally {
@@ -81,7 +99,7 @@ export function useOfflineSync() {
     await refreshCount();
   }, [refreshCount]);
 
-  return { online, pendingCount, pendingItems, syncing, queueRotation, syncPending, discardPending, refreshCount };
+  return { online, pendingCount, pendingItems, syncErrors, syncing, queueRotation, syncPending, discardPending, refreshCount };
 }
 
 export function useServiceWorker() {
@@ -102,9 +120,13 @@ export function usePwaUpdate() {
 
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
+    // On a first-ever visit there is no controller yet; clients.claim() then
+    // fires controllerchange for the initial install, which is NOT an update.
+    // Only treat it as an update when a controller was already in place.
+    const hadController = Boolean(navigator.serviceWorker.controller);
     let refreshed = false;
     function onControllerChange() {
-      if (refreshed) return;
+      if (refreshed || !hadController) return;
       refreshed = true;
       setUpdateAvailable(true);
     }

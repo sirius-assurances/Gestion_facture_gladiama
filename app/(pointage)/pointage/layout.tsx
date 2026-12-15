@@ -18,6 +18,14 @@ export default async function PointageLayout({ children }: { children: React.Rea
 
   return (
     <div className="min-h-dvh bg-[#f5f4f0] pb-24 dark:bg-[#0e1420]">
+      {/* Apply the stored theme before first paint to avoid a white flash on
+          load in dark mode. Runs synchronously during HTML parse, ahead of
+          hydration; ThemeInit then keeps React state in sync. */}
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `try{if(localStorage.getItem('pointage_theme')==='dark')document.documentElement.classList.add('dark')}catch(e){}`,
+        }}
+      />
       <ThemeInit />
       <AutoLogoutGuard enabled={role === "pointeur"} />
       <PwaUpdateBanner />

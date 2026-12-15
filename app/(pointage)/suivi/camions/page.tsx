@@ -95,8 +95,8 @@ export default function CamionsPage() {
         </select>
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7]">
-        <table className="w-full text-sm">
+      <div className="overflow-x-auto rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7]">
+        <table className="w-full min-w-[560px] text-sm">
           <thead className="bg-white/60 text-left text-xs font-semibold uppercase tracking-wide text-[#6f7885]">
             <tr>
               <th className="px-4 py-3">Matricule</th>

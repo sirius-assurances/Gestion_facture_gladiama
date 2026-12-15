@@ -49,7 +49,7 @@ function GpsIndicator({ status }: { status: "searching" | "ok" | "denied" | "una
 
 export default function SaisieRotationPage() {
   useServiceWorker();
-  const { online, pendingCount, pendingItems, syncing, queueRotation, discardPending } = useOfflineSync();
+  const { online, pendingCount, pendingItems, syncErrors, syncing, queueRotation, discardPending } = useOfflineSync();
   const [options, setOptions] = useState<Options | null>(null);
   const [rotations, setRotations] = useState<Rotation[]>([]);
   const [societeFiltre, setSocieteFiltre] = useSavedSociete();
@@ -365,18 +365,24 @@ export default function SaisieRotationPage() {
             <ul className="divide-y divide-[#3b5998]/15 border-t border-[#3b5998]/15">
               {pendingItems.map((item) => {
                 const matricule = options?.camions.find((c) => c.id === item.camionId)?.matricule ?? "Camion";
+                const itemError = syncErrors[item.id];
                 return (
                   <li className="flex items-center justify-between gap-2 px-3 py-2 text-xs sm:px-4" key={item.id}>
-                    <span className="font-semibold">
-                      {matricule} — {new Date(item.timestamp).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="font-semibold">
+                        {matricule} — {new Date(item.timestamp).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                      </span>
+                      {itemError && (
+                        <p className="mt-0.5 text-[11px] font-medium text-[#a33a3a] dark:text-[#e5a0a0]">{itemError}</p>
+                      )}
+                    </div>
                     <button
-                      className="shrink-0 rounded-full p-1 text-[#3b5998] transition active:scale-90 dark:text-[#9fb4e0]"
+                      className="-m-1 shrink-0 rounded-full p-2 text-[#3b5998] transition active:scale-90 dark:text-[#9fb4e0]"
                       onClick={() => discardPending(item.id)}
                       title="Retirer de la file d'attente"
                       type="button"
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={14} />
                     </button>
                   </li>
                 );
@@ -395,7 +401,7 @@ export default function SaisieRotationPage() {
               ? "Aucun pointage enregistré aujourd'hui. Tout va bien ?"
               : `Aucun pointage depuis ${heuresDepuisDernier}h. Tout va bien ?`}
           </p>
-          <button className="shrink-0" onClick={() => setRappelInactiviteVu(true)} type="button"><X size={14} /></button>
+          <button className="-m-2 shrink-0 p-2" onClick={() => setRappelInactiviteVu(true)} type="button"><X size={16} /></button>
         </div>
       )}
 
@@ -421,7 +427,7 @@ export default function SaisieRotationPage() {
                 Annuler ({annulationSecondes}s)
               </button>
             )}
-            <button className="shrink-0" onClick={() => setConfirmation(null)} type="button"><X size={14} /></button>
+            <button className="-m-2 shrink-0 p-2" onClick={() => setConfirmation(null)} type="button"><X size={16} /></button>
           </div>
           {annulationSecondes > 0 && (
             <div className="h-1 bg-[#21744d]/15 dark:bg-[#21744d]/25">
@@ -440,13 +446,13 @@ export default function SaisieRotationPage() {
             <p className="text-[13px] font-bold sm:text-sm">Enregistré localement</p>
             <p className="truncate text-[11px] sm:text-xs">{offlineConfirmation} — envoi au retour du réseau</p>
           </div>
-          <button className="shrink-0" onClick={() => setOfflineConfirmation(null)} type="button"><X size={14} /></button>
+          <button className="-m-2 shrink-0 p-2" onClick={() => setOfflineConfirmation(null)} type="button"><X size={16} /></button>
         </div>
       )}
       {error && (
         <div className="mb-3 flex items-center gap-2.5 rounded-2xl border border-[#f3c9c9] bg-[#fdf2f2] p-3 text-[#a33a3a] dark:border-[#a33a3a]/40 dark:bg-[#a33a3a]/15 dark:text-[#e5a0a0] sm:gap-3 sm:p-4">
           <p className="flex-1 text-[13px] leading-tight sm:text-sm">{error}</p>
-          <button className="shrink-0" onClick={() => setError("")} type="button"><X size={14} /></button>
+          <button className="-m-2 shrink-0 p-2" onClick={() => setError("")} type="button"><X size={16} /></button>
         </div>
       )}
 

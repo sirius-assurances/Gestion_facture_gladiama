@@ -28,6 +28,14 @@ body {
   font-family: var(--font-dm-sans), sans-serif;
 }
 
+/* When the pointeur app opts into dark mode, carry the dark background up to
+   html/body too — otherwise a white band shows through on scroll-bounce at
+   the top/bottom, above and below the dark layout container. */
+.dark,
+.dark body {
+  background: #0e1420;
+}
+
 * { box-sizing: border-box; }
 
 button, a { -webkit-tap-highlight-color: transparent; }

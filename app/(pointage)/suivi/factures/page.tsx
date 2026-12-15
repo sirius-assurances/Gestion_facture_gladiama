@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Archive, Download, Eye, FileText, Table } from "lucide-react";
-import { generateAndStoreFacturePointagePdf, genererFacturePointage, getFacturePointagePdfData, getFacturePointagePdfUrl, listFacturesPointage, listSocietes, setFacturePointageStatut } from "@/app/actions/pointage";
+import { generateAndStoreFacturePointagePdf, generatePointageMonthlyReportPdf, genererFacturePointage, getFacturePointagePdfData, getFacturePointagePdfUrl, listFacturesPointage, listSocietes, setFacturePointageStatut } from "@/app/actions/pointage";
 import { downloadFacturePointagePdf, type FacturePointagePdfData } from "@/lib/pdf/pointage-generator";
 import { formatCfa } from "@/lib/format";
 
@@ -35,6 +35,10 @@ export default function FacturesPage() {
   const [generating, setGenerating] = useState(false);
   const [downloadingId, setDownloadingId] = useState("");
   const [archivingId, setArchivingId] = useState("");
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportMonth, setReportMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [reportPending, setReportPending] = useState(false);
+  const [reportError, setReportError] = useState("");
 
   function reload() {
     listFacturesPointage().then(setFactures);
@@ -76,6 +80,30 @@ export default function FacturesPage() {
       setError(err instanceof Error ? err.message : "Erreur lors de l'archivage.");
     } finally {
       setArchivingId("");
+    }
+  }
+
+  async function handleDownloadMonthlyReport() {
+    setReportError("");
+    setReportPending(true);
+    try {
+      const [yearStr, monthStr] = reportMonth.split("-");
+      const result = await generatePointageMonthlyReportPdf({ year: Number(yearStr), month: Number(monthStr) });
+      const bytes = Uint8Array.from(atob(result.base64), (c) => c.charCodeAt(0));
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = result.fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setReportOpen(false);
+    } catch (err) {
+      setReportError(err instanceof Error ? err.message : "Erreur lors de la génération du rapport.");
+    } finally {
+      setReportPending(false);
     }
   }
 
@@ -142,7 +170,16 @@ export default function FacturesPage() {
 
   return (
     <main className="min-h-dvh bg-[#f5f4f0] px-4 py-5 sm:px-8 lg:px-12 lg:py-10">
-      <h1 className="mb-6 font-[var(--font-space-grotesk)] text-2xl font-bold tracking-tight text-[#172238] sm:text-3xl">Factures pointage</h1>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-[var(--font-space-grotesk)] text-2xl font-bold tracking-tight text-[#172238] sm:text-3xl">Factures pointage</h1>
+        <button
+          className="inline-flex items-center gap-2 rounded-xl border border-[#d9d8d1] bg-white px-4 py-2.5 text-sm font-bold text-[#172238] hover:bg-[#fbfaf7]"
+          onClick={() => setReportOpen(true)}
+          type="button"
+        >
+          <FileText size={18} /> <span>Rapport mensuel</span>
+        </button>
+      </div>
 
       <div className="mb-8 rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7] p-5">
         <p className="mb-4 text-sm font-semibold text-[#172238]">Générer une facture</p>
@@ -179,8 +216,8 @@ export default function FacturesPage() {
         </p>
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7]">
-        <table className="w-full text-sm">
+      <div className="overflow-x-auto rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7]">
+        <table className="w-full min-w-[720px] text-sm">
           <thead className="bg-white/60 text-left text-xs font-semibold uppercase tracking-wide text-[#6f7885]">
             <tr>
               <th className="px-4 py-3">N°</th>
@@ -260,6 +297,52 @@ export default function FacturesPage() {
           </p>
         )}
       </div>
+
+      {reportOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" onClick={() => !reportPending && setReportOpen(false)}>
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-4 flex items-center gap-3">
+              <div className="grid h-10 w-10 place-items-center rounded-xl bg-[#e8712b]/10 text-[#e8712b]">
+                <FileText size={20} />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-[#172238]">Rapport mensuel</h3>
+                <p className="text-xs text-[#6f7885]">PDF récapitulatif des rotations du mois, toutes sociétés</p>
+              </div>
+            </div>
+            <label className="block">
+              <span className="mb-2 block text-sm font-semibold text-[#172238]">Mois</span>
+              <input
+                className={inputClass}
+                onChange={(event) => setReportMonth(event.target.value)}
+                type="month"
+                value={reportMonth}
+              />
+            </label>
+            {reportError && (
+              <p className="mt-3 rounded-lg bg-[#c13a3a]/10 px-3 py-2 text-xs font-semibold text-[#c13a3a]">{reportError}</p>
+            )}
+            <div className="mt-5 grid gap-2 sm:grid-cols-2">
+              <button
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#e8712b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#d86322] disabled:opacity-50"
+                disabled={reportPending}
+                onClick={handleDownloadMonthlyReport}
+                type="button"
+              >
+                <FileText size={16} /> {reportPending ? "…" : "PDF"}
+              </button>
+              <button
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#d9d8d1] px-4 py-2.5 text-sm font-semibold text-[#172238] hover:bg-[#fbfaf7] disabled:opacity-50"
+                disabled={reportPending}
+                onClick={() => setReportOpen(false)}
+                type="button"
+              >
+                Annuler
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

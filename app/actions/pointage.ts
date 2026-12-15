@@ -10,6 +10,8 @@ import { getUserRole, requireRole, type UserRole } from "@/lib/auth/roles";
 import { formatFrenchDate } from "@/lib/format";
 import { seedPointageData } from "@/lib/seed-pointage";
 import { generateFacturePointagePdfBuffer } from "@/lib/pdf/pointage-server";
+import { generatePointageMonthlyReportPdfBuffer } from "@/lib/pdf/pointage-monthly-report-server";
+import type { PointageMonthlyReportData, PointageMonthlyReportSociete } from "@/lib/pdf/pointage-monthly-report";
 
 const TEMPS_MIN_ENTRE_ROTATIONS_MS = 15 * 60 * 1000;
 const DEVICE_COOKIE = "pointage_device_id";
@@ -128,7 +130,7 @@ export async function lancerSeedPointage() {
 }
 
 export async function listSocietes() {
-  await requireUser();
+  await requireRole(["dg"]);
   const societes = await prisma.societe.findMany({ orderBy: { nom: "asc" } });
   return societes.map((societe) => ({
     id: societe.id,
@@ -181,7 +183,7 @@ const camionInputSchema = z.object({
 });
 
 export async function listCamions(societeId?: string) {
-  await requireUser();
+  await requireRole(["dg"]);
   const camions = await prisma.camion.findMany({
     where: societeId ? { societeId } : undefined,
     include: { societe: { select: { nom: true } } },
@@ -224,7 +226,7 @@ const carriereInputSchema = z.object({
 });
 
 export async function listCarrieres() {
-  await requireUser();
+  await requireRole(["dg"]);
   const carrieres = await prisma.carriere.findMany({ orderBy: { nom: "asc" } });
   return carrieres.map((carriere) => ({
     id: carriere.id,
@@ -340,7 +342,17 @@ const rotationInputSchema = z.object({
   carriereId: z.string().min(1).optional(),
   latitude: z.number().min(-90).max(90).optional(),
   longitude: z.number().min(-180).max(180).optional(),
+  /** Tap time captured on the device (ms epoch). Lets a rotation queued
+   * offline be dated and gap-checked at the moment it was actually tapped,
+   * not when the device finally reconnects. Trusted only within a sane
+   * window (see enregistrerRotation). */
+  clientTimestamp: z.number().int().positive().optional(),
 });
+
+/** Max clock skew tolerated on a client-supplied tap time (5 min ahead). */
+const CLIENT_TIME_SKEW_MS = 5 * 60 * 1000;
+/** Oldest a queued rotation may be and still keep its tap time (48 h). */
+const CLIENT_TIME_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 
 export async function enregistrerRotation(input: z.infer<typeof rotationInputSchema>) {
   const data = rotationInputSchema.parse(input);
@@ -376,6 +388,13 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
     }
   }
 
+  // A pointeur may only pointer for the carrière assigned to them. Letting an
+  // unassigned pointeur pick any carriereId would also let them pick a carrière
+  // with no GPS coordinates configured, which skips proximity checks entirely.
+  // The DG has no fixed carrière and chooses per-rotation (trusted role).
+  if (pointeur.role === "POINTEUR" && !pointeur.carriereId) {
+    throw new Error("Aucune carrière affectée à votre compte. Contactez le DG.");
+  }
   const carriereId = pointeur.carriereId ?? data.carriereId;
   if (!carriereId) throw new Error("Carrière requise.");
   if (pointeur.carriereId && data.carriereId && data.carriereId !== pointeur.carriereId) {
@@ -387,6 +406,7 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
     prisma.carriere.findUnique({ where: { id: carriereId } }),
   ]);
   if (!camion || !camion.actif) throw new Error("Camion introuvable ou désactivé.");
+  if (!carriere || !carriere.actif) throw new Error("Carrière introuvable ou désactivée.");
 
   // When the carrière has GPS coordinates configured, enforce proximity:
   // the pointeur must share their location and be within the allowed radius.
@@ -407,22 +427,41 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
     }
   }
 
-  const today = startOfDay(new Date());
+  // Effective rotation time: the device's tap time if it's within a sane
+  // window, otherwise the server's receive time. This is what makes an
+  // offline rotation bill on the day it was tapped, not the day it synced.
+  const now = Date.now();
+  const tap = data.clientTimestamp;
+  const effectiveMs =
+    tap && tap <= now + CLIENT_TIME_SKEW_MS && tap >= now - CLIENT_TIME_MAX_AGE_MS ? tap : now;
+  const effectiveTime = new Date(effectiveMs);
 
-  const derniereRotation = await prisma.rotation.findFirst({
-    where: { camionId: camion.id, dateRotation: { gte: today }, statut: "VALIDE" },
+  const jourDebut = startOfDay(effectiveTime);
+  const jourFin = new Date(jourDebut);
+  jourFin.setDate(jourDebut.getDate() + 1);
+
+  // Reject a rotation within 15 min of an existing one for this camion, in
+  // either direction — so two offline rotations tapped far apart but synced
+  // together (possibly out of order) don't falsely collide.
+  const conflit = await prisma.rotation.findFirst({
+    where: {
+      camionId: camion.id,
+      statut: "VALIDE",
+      dateRotation: {
+        gt: new Date(effectiveMs - TEMPS_MIN_ENTRE_ROTATIONS_MS),
+        lt: new Date(effectiveMs + TEMPS_MIN_ENTRE_ROTATIONS_MS),
+      },
+    },
     orderBy: { dateRotation: "desc" },
   });
-  if (derniereRotation) {
-    const ecart = Date.now() - derniereRotation.dateRotation.getTime();
-    if (ecart < TEMPS_MIN_ENTRE_ROTATIONS_MS) {
-      const minutesRestantes = Math.ceil((TEMPS_MIN_ENTRE_ROTATIONS_MS - ecart) / 60_000);
-      throw new Error(`Rotation trop rapprochée pour ce camion. Réessayez dans ${minutesRestantes} min.`);
-    }
+  if (conflit) {
+    const ecart = Math.abs(effectiveMs - conflit.dateRotation.getTime());
+    const minutesRestantes = Math.max(1, Math.ceil((TEMPS_MIN_ENTRE_ROTATIONS_MS - ecart) / 60_000));
+    throw new Error(`Rotation trop rapprochée pour ce camion. Laissez ${minutesRestantes} min entre deux passages.`);
   }
 
   const nbRotationsJour = await prisma.rotation.count({
-    where: { camionId: camion.id, dateRotation: { gte: today }, statut: "VALIDE" },
+    where: { camionId: camion.id, dateRotation: { gte: jourDebut, lt: jourFin }, statut: "VALIDE" },
   });
 
   const rotation = await prisma.rotation.create({
@@ -431,6 +470,7 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
       carriereId,
       pointeurId: pointeur.id,
       societeId: camion.societeId,
+      dateRotation: effectiveTime,
       numeroRotation: nbRotationsJour + 1,
       latitude: data.latitude,
       longitude: data.longitude,
@@ -731,26 +771,53 @@ export async function exportRotationsCsv(input: z.infer<typeof exportRotationsSc
   return [header, ...rows].join("\n");
 }
 
+/**
+ * A rotation attached to a facture can only be touched while that facture is
+ * still a BROUILLON. Once it's VALIDEE/ENVOYEE/PAYEE the amounts are locked in,
+ * so changing the rotation's status would silently desync the issued facture
+ * from the rotations it billed. Correcting such a rotation means voiding or
+ * regenerating the facture first.
+ */
+async function assertRotationModifiable(rotationId: string) {
+  const rotation = await prisma.rotation.findUnique({
+    where: { id: rotationId },
+    include: { facture: { select: { statut: true, numeroFacture: true } } },
+  });
+  if (!rotation) throw new Error("Rotation introuvable.");
+  if (rotation.factureId && rotation.facture && rotation.facture.statut !== "BROUILLON") {
+    throw new Error(
+      `Rotation rattachée à la facture ${rotation.facture.numeroFacture} (${rotation.facture.statut}). Reprenez la facture en brouillon avant de la corriger.`,
+    );
+  }
+  return rotation;
+}
+
 export async function contesterRotation(id: string, motif: string) {
   await requireRole(["dg"]);
+  const rotationId = z.string().min(1).parse(id);
+  await assertRotationModifiable(rotationId);
   await prisma.rotation.update({
-    where: { id: z.string().min(1).parse(id) },
+    where: { id: rotationId },
     data: { statut: "CONTESTE", motifContestation: z.string().trim().min(1, "Motif requis.").max(500).parse(motif) },
   });
 }
 
 export async function annulerRotation(id: string, motif: string) {
   await requireRole(["dg"]);
+  const rotationId = z.string().min(1).parse(id);
+  await assertRotationModifiable(rotationId);
   await prisma.rotation.update({
-    where: { id: z.string().min(1).parse(id) },
+    where: { id: rotationId },
     data: { statut: "ANNULE", motifContestation: z.string().trim().min(1, "Motif requis.").max(500).parse(motif) },
   });
 }
 
 export async function revaliderRotation(id: string) {
   await requireRole(["dg"]);
+  const rotationId = z.string().min(1).parse(id);
+  await assertRotationModifiable(rotationId);
   await prisma.rotation.update({
-    where: { id: z.string().min(1).parse(id) },
+    where: { id: rotationId },
     data: { statut: "VALIDE", motifContestation: null },
   });
 }
@@ -1045,6 +1112,97 @@ export async function genererFacturePointage(input: z.infer<typeof genererFactur
   return facture.id;
 }
 
+const pointageMonthlyReportSchema = z.object({
+  year: z.number().int().min(2020).max(2100),
+  month: z.number().int().min(1).max(12),
+});
+
+/**
+ * Base64-encoded PDF summarizing every société's validated rotations for the
+ * given month — a bird's-eye view the DG can't get from the per-société
+ * factures pointage, which only cover whichever period was invoiced and
+ * exclude rotations already attached to an earlier facture.
+ */
+export async function generatePointageMonthlyReportPdf(input: { year: number; month: number }) {
+  await requireRole(["dg"]);
+  const { year, month } = pointageMonthlyReportSchema.parse(input);
+
+  const start = new Date(year, month - 1, 1);
+  const end = new Date(year, month, 1);
+
+  const rotations = await prisma.rotation.findMany({
+    where: { statut: "VALIDE", dateRotation: { gte: start, lt: end } },
+    include: { camion: true, societe: true },
+    orderBy: { dateRotation: "asc" },
+  });
+
+  const parSociete = new Map<string, { societe: (typeof rotations)[number]["societe"]; nbPetits: number; nbGrands: number; nbChargements: number }>();
+  for (const rotation of rotations) {
+    const entry = parSociete.get(rotation.societeId) ?? { societe: rotation.societe, nbPetits: 0, nbGrands: 0, nbChargements: 0 };
+    entry.nbChargements += 1;
+    if (rotation.camion.type === "PETIT") entry.nbPetits += 1;
+    else entry.nbGrands += 1;
+    parSociete.set(rotation.societeId, entry);
+  }
+
+  const totals = { nbPetits: 0, nbGrands: 0, nbChargements: 0, tonnage: 0, totalHt: 0, totalTva: 0, totalTtc: 0 };
+
+  const societes: PointageMonthlyReportSociete[] = [...parSociete.values()]
+    .map(({ societe, nbPetits, nbGrands, nbChargements }) => {
+      const prixPetit = decimal(societe.prixPetitCamion);
+      const prixGrand = decimal(societe.prixGrandCamion);
+      const prixTonne = decimal(societe.prixTonne);
+      const tonnageParChargement = decimal(societe.tonnageParChargement);
+      const tauxTva = decimal(societe.tauxTva);
+
+      let totalHt: number;
+      let tonnage = 0;
+      if (societe.modeFacturation === "ROTATION") {
+        totalHt = nbPetits * prixPetit + nbGrands * prixGrand;
+      } else {
+        tonnage = nbChargements * tonnageParChargement;
+        totalHt = tonnage * prixTonne;
+      }
+      const totalTva = societe.tvaApplicable ? totalHt * (tauxTva / 100) : 0;
+      const totalTtc = totalHt + totalTva;
+
+      totals.nbPetits += nbPetits;
+      totals.nbGrands += nbGrands;
+      totals.nbChargements += nbChargements;
+      totals.tonnage += tonnage;
+      totals.totalHt += totalHt;
+      totals.totalTva += totalTva;
+      totals.totalTtc += totalTtc;
+
+      return {
+        societeNom: societe.nom,
+        modeFacturation: societe.modeFacturation,
+        nbPetits,
+        nbGrands,
+        nbChargements,
+        tonnage,
+        totalHt,
+        totalTva,
+        totalTtc,
+      };
+    })
+    .sort((a, b) => b.totalTtc - a.totalTtc);
+
+  const monthName = new Intl.DateTimeFormat("fr-FR", { month: "long", year: "numeric" })
+    .format(start)
+    .replace(/(^|\s)([a-z])/g, (_, prefix: string, letter: string) => `${prefix}${letter.toUpperCase()}`);
+
+  const data: PointageMonthlyReportData = {
+    periodLabel: monthName,
+    generatedAt: new Date(),
+    societes,
+    totals,
+  };
+
+  const pdf = await generatePointageMonthlyReportPdfBuffer(data);
+  return { base64: pdf.toString("base64"), fileName: `Rapport-Pointage-${year}-${String(month).padStart(2, "0")}.pdf` };
+}
+
 const listFacturesSchema = z.object({
   societeId: z.string().min(1).optional(),
   statut: z.enum(["BROUILLON", "VALIDEE", "ENVOYEE", "PAYEE"]).optional(),
@@ -1113,9 +1271,31 @@ export async function getFacturePointagePdfData(id: string) {
   };
 }
 
-export async function setFacturePointageStatut(id: string, statut: "BROUILLON" | "VALIDEE" | "ENVOYEE" | "PAYEE") {
+const FACTURE_STATUT_ORDRE = ["BROUILLON", "VALIDEE", "ENVOYEE", "PAYEE"] as const;
+type FactureStatut = (typeof FACTURE_STATUT_ORDRE)[number];
+
+export async function setFacturePointageStatut(id: string, statut: FactureStatut) {
   await requireRole(["dg"]);
-  await prisma.facturePointage.update({ where: { id: z.string().min(1).parse(id) }, data: { statut } });
+  const factureId = z.string().min(1).parse(id);
+  const cible = z.enum(FACTURE_STATUT_ORDRE).parse(statut);
+
+  const facture = await prisma.facturePointage.findUnique({
+    where: { id: factureId },
+    select: { statut: true },
+  });
+  if (!facture) throw new Error("Facture introuvable.");
+
+  // Forward-only lifecycle: BROUILLON → VALIDEE → ENVOYEE → PAYEE. A paid
+  // facture can't quietly drop back to draft, which would unlock its billed
+  // rotations and let the recorded revenue be rewritten after the fact.
+  const actuel = FACTURE_STATUT_ORDRE.indexOf(facture.statut as FactureStatut);
+  const suivant = FACTURE_STATUT_ORDRE.indexOf(cible);
+  if (suivant < actuel) {
+    throw new Error("Une facture ne peut pas revenir à un statut antérieur.");
+  }
+  if (suivant === actuel) return;
+
+  await prisma.facturePointage.update({ where: { id: factureId }, data: { statut: cible } });
 }
 
 // ============================================================

@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { useSignOut } from "@/components/layout/use-sign-out";
+import { getPendingCount } from "@/lib/offline/rotation-queue";
 
 const LAST_ACTIVE_KEY = "pointage_last_active_date";
 
@@ -21,7 +22,7 @@ export default function AutoLogoutGuard({ enabled }: { enabled: boolean }) {
 
   useEffect(() => {
     if (!enabled) return;
-    function checkDayRollover() {
+    async function checkDayRollover() {
       let lastActive: string | null = null;
       try {
         lastActive = localStorage.getItem(LAST_ACTIVE_KEY);
@@ -30,6 +31,17 @@ export default function AutoLogoutGuard({ enabled }: { enabled: boolean }) {
       }
       const today = todayKey();
       if (lastActive && lastActive !== today) {
+        // Signing back in needs the network, and a pending rotation would be
+        // lost on sign-out. Never strand a field pointeur offline or with work
+        // still queued — defer the daily logout until they're online and clear.
+        if (!navigator.onLine) return;
+        let pending = 0;
+        try {
+          pending = await getPendingCount();
+        } catch {
+          /* IndexedDB unavailable — treat as nothing queued */
+        }
+        if (pending > 0) return;
         signOut();
         return;
       }

@@ -40,28 +40,32 @@ beforeEach(() => {
   getUser.mockResolvedValue({ data: { user: null }, error: null });
 });
 
-// ── Actions guarded by requireUser() ────────────────────────────
+// ── Actions guarded by requireRole(["dg"]) ──────────────────────
+// listSocietes/listCamions/listCarrieres were tightened from requireUser()
+// to requireRole(["dg"]): they expose cross-société prices, GPS coordinates
+// and transparency tokens, which no pointeur/facturation account may read.
 
-describe("pointage actions: unauthenticated → requireUser() rejects", () => {
+describe("pointage actions: unauthenticated → requireRole() rejects", () => {
   it("listSocietes rejects", async () => {
     const { listSocietes } = await import("@/app/actions/pointage");
-    await expect(listSocietes()).rejects.toThrow("Authentification requise.");
+    await expect(listSocietes()).rejects.toThrow("Accès non autorisé.");
   });
 
   it("listCamions rejects", async () => {
     const { listCamions } = await import("@/app/actions/pointage");
-    await expect(listCamions()).rejects.toThrow("Authentification requise.");
+    await expect(listCamions()).rejects.toThrow("Accès non autorisé.");
   });
 
   it("listCarrieres rejects", async () => {
     const { listCarrieres } = await import("@/app/actions/pointage");
-    await expect(listCarrieres()).rejects.toThrow("Authentification requise.");
+    await expect(listCarrieres()).rejects.toThrow("Accès non autorisé.");
   });
-});
 
-// ── Actions guarded by requireRole(["dg"]) ──────────────────────
+  it("generatePointageMonthlyReportPdf rejects", async () => {
+    const { generatePointageMonthlyReportPdf } = await import("@/app/actions/pointage");
+    await expect(generatePointageMonthlyReportPdf({ year: 2026, month: 12 })).rejects.toThrow("Accès non autorisé.");
+  });
 
-describe("pointage actions: unauthenticated → requireRole() rejects", () => {
   it("lancerSeedPointage rejects", async () => {
     const { lancerSeedPointage } = await import("@/app/actions/pointage");
     await expect(lancerSeedPointage()).rejects.toThrow("Accès non autorisé.");
