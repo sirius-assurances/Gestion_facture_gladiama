@@ -24,7 +24,7 @@ async function requireUser() {
   const supabase = await createSupabaseServerClient();
   const { data: { user }, error } = await supabase.auth.getUser();
   if (error || !user) throw new Error("Authentification requise.");
-  if (!isUserEmailAllowed(user.email)) throw new Error("Authentification requise.");
+  if (!(await isUserEmailAllowed(user.email))) throw new Error("Authentification requise.");
   return user;
 }
 

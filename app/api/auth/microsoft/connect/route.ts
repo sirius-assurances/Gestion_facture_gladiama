@@ -24,7 +24,7 @@ export async function GET(request: Request) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user || !isUserEmailAllowed(user.email)) return NextResponse.redirect(new URL("/login", url));
+  if (!user || !(await isUserEmailAllowed(user.email))) return NextResponse.redirect(new URL("/login", url));
 
   const config = readMicrosoftOAuthConfig();
   if (!config.ok) {

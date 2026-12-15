@@ -62,7 +62,9 @@ export default function PointeursPage() {
       </div>
 
       <p className="mb-6 rounded-xl border border-[#f5d59d] bg-[#fffaf1] p-4 text-sm text-[#a95b16]">
-        Un pointeur doit déjà avoir un compte (se connecter une fois sur la page de connexion) avant d&apos;être ajouté ici — c&apos;est l&apos;email de connexion qui le lie à son profil.
+        Un pointeur doit déjà avoir un accès de connexion avant d&apos;être ajouté ici — c&apos;est l&apos;email de
+        connexion qui le lie à son profil. Sans compte existant, créez-le d&apos;abord dans{" "}
+        <a className="underline" href="/suivi/utilisateurs">Suivi &gt; Utilisateurs</a>, avec le même email.
       </p>
 
       {showForm && (

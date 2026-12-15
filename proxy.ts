@@ -27,7 +27,7 @@ export async function proxy(request: NextRequest) {
   // ever left on (the default for a new project), this is what stops a
   // stranger's new account from reaching anything past this point. See
   // lib/auth/allowed-users.ts.
-  const isAllowed = Boolean(user) && isUserEmailAllowed(user?.email);
+  const isAllowed = Boolean(user) && (await isUserEmailAllowed(user?.email));
   const isLoginRoute = request.nextUrl.pathname === "/login";
 
   if (!isAllowed && !isLoginRoute) {

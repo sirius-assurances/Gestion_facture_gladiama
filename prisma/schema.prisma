@@ -107,6 +107,36 @@ model OAuthAccount {
   @@unique([provider, email])
 }
 
+/// The login allowlist + global role, managed from Suivi > Utilisateurs
+/// instead of the ALLOWED_USER_EMAILS env var + a manual Admin API call.
+/// `role` mirrors the Supabase Auth account's app_metadata.role (read by
+/// lib/auth/roles.ts) — kept in sync by app/actions/users.ts on every
+/// write, so this table is the source of truth for *who can log in and
+/// into which space*, while app_metadata stays the source Proxy/actions
+/// actually read at request time.
+///
+/// Deliberately separate from pointage.Pointeur: that table is the
+/// pointage-domain profile (carrière, device binding) for dg/pointeur
+/// accounts specifically; this one covers every role, including plain
+/// "facturation" accounts that have no pointage profile at all.
+model AppUser {
+  id         String   @id @default(uuid()) @db.Uuid
+  email      String   @unique
+  /// "dg" | "pointeur" | "facturation" — not a Prisma enum so a future role
+  /// never needs a migration, only a new case in lib/auth/roles.ts.
+  role       String
+  actif      Boolean  @default(true)
+  /// The matching Supabase Auth user id, once the account has been created
+  /// via the Admin API — lets later actions (role change, password reset)
+  /// address the right account without re-searching by email.
+  supabaseUserId String? @unique @map("supabase_user_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@map("app_users")
+  @@schema("facturation")
+}
+
 // ============================================================
 // MODULE POINTAGE — Suivi des rotations camions aux carrières
 // ============================================================

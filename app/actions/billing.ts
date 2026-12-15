@@ -116,7 +116,7 @@ async function requireUser() {
   // it says nothing about whether this app should trust it. See
   // lib/auth/allowed-users.ts for why this check exists independently of
   // Supabase's own sign-up settings.
-  if (!isUserEmailAllowed(user.email)) throw new Error("Authentification requise.");
+  if (!(await isUserEmailAllowed(user.email))) throw new Error("Authentification requise.");
   return user;
 }
 

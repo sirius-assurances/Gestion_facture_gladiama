@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Building2, FileText, Gauge, Home, LogOut, MapPin, Truck, Users } from "lucide-react";
+import { Building2, FileText, Gauge, Home, LogOut, MapPin, ShieldCheck, Truck, Users } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useSignOut } from "@/components/layout/use-sign-out";
@@ -19,6 +19,7 @@ const pointageItems = [
   { href: "/suivi/carrieres", label: "Carrières", icon: MapPin },
   { href: "/suivi/pointeurs", label: "Pointeurs", icon: Users },
   { href: "/suivi/factures", label: "Factures pointage", icon: FileText },
+  { href: "/suivi/utilisateurs", label: "Utilisateurs", icon: ShieldCheck },
 ];
 
 /**
