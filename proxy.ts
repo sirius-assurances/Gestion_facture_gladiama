@@ -55,8 +55,10 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // manifest.webmanifest and icons/ must stay reachable without a session:
-  // the browser (and iOS/Android's install flow) fetches them unauthenticated
-  // when deciding whether the app is installable, before anyone has logged in.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|images/|icons/|manifest.webmanifest).*)"],
+  // manifest.webmanifest, icons/ and the service worker must stay reachable
+  // without a session: the browser (and iOS/Android's install flow) fetches
+  // them unauthenticated when deciding whether the app is installable, and the
+  // SW update check must get the script — not a redirect to /login — even
+  // after the session has expired.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|images/|icons/|manifest.webmanifest|sw-pointage.js).*)"],
 };

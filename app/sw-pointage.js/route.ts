@@ -1,5 +1,18 @@
-/// Service Worker for the Pointage module — caches app shell for offline use.
-const CACHE_NAME = "pointage-v2";
+// The service worker is served from here (not a static /public file) so a
+// build id can be baked into it. Each deploy gets a different id, which makes
+// the script bytes differ, which is what the browser compares to decide an
+// update is available — so every deploy reliably surfaces the "Recharger"
+// banner on the pointeurs' installed PWAs, even when the SW logic is unchanged.
+//
+// The id is the deploy's git SHA on Vercel; a stable fallback locally (so dev
+// doesn't nag about updates on every server restart).
+const BUILD_ID =
+  process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.NEXT_PUBLIC_BUILD_ID ?? "dev";
+
+const SERVICE_WORKER = `/// Service Worker for the Pointage module — caches app shell for offline use.
+/// Built from app/sw-pointage.js/route.ts — do not edit a /public copy.
+const BUILD_ID = ${JSON.stringify(BUILD_ID)};
+const CACHE_NAME = "pointage-" + BUILD_ID;
 const SHELL_URLS = [
   "/pointage",
   "/pointage/historique",
@@ -62,3 +75,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 });
+`;
+
+export function GET() {
+  return new Response(SERVICE_WORKER, {
+    headers: {
+      "Content-Type": "text/javascript; charset=utf-8",
+      // Never let the SW script itself be cached, so each update check sees
+      // the current build and can detect a new version.
+      "Cache-Control": "no-cache, no-store, must-revalidate",
+      "Service-Worker-Allowed": "/",
+    },
+  });
+}

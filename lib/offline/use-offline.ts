@@ -110,9 +110,27 @@ export function useOfflineSync() {
 
 export function useServiceWorker() {
   useEffect(() => {
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw-pointage.js").catch(() => {});
-    }
+    if (!("serviceWorker" in navigator)) return;
+
+    let registration: ServiceWorkerRegistration | null = null;
+    const checkForUpdate = () => registration?.update().catch(() => {});
+    // An installed PWA can stay open for a whole shift without navigating, so
+    // the browser's own update check never fires. Poll for a new version when
+    // the app regains focus and hourly, so a deploy reaches the field without
+    // anyone reopening the app from scratch.
+    const onVisible = () => { if (!document.hidden) checkForUpdate(); };
+    const interval = setInterval(checkForUpdate, 60 * 60 * 1000);
+    document.addEventListener("visibilitychange", onVisible);
+
+    navigator.serviceWorker
+      .register("/sw-pointage.js")
+      .then((reg) => { registration = reg; })
+      .catch(() => {});
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
 }
 
