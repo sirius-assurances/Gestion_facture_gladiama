@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { Calendar, ChevronLeft, ChevronRight, FileText, MapPin, Plus, ShieldAlert, Truck, TrendingUp, User, Users, Wallet } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getDashboardMetrics, getMonthlyRevenueSeries, type DashboardMetrics } from "@/app/actions/billing";
@@ -105,7 +106,7 @@ export default function Home() {
         <header className="mb-8">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3 lg:hidden">
-              <img alt="GLADIAMA SUARL" className="h-auto w-32 object-contain" src="/images/logo-gladiama.png" />
+              <Image alt="GLADIAMA SUARL" className="h-auto w-32 object-contain" src="/images/logo-gladiama.png" width={128} height={64} priority />
             </div>
             <div className="hidden lg:block">
               <p className="text-sm text-[#6f7885]">{today}</p>

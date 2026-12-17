@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import Image from "next/image";
 import { LockKeyhole, LogIn, Mail } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
@@ -38,7 +39,9 @@ function LoginForm() {
       <section className="w-full max-w-md rounded-2xl border border-[#e4e3dd] bg-[#fbfaf7] p-6 shadow-[0_18px_45px_rgba(23,34,56,0.08)] sm:p-8">
         <div className="mb-8">
           <div className="mb-6 flex items-center">
-            <img alt="GLADIAMA SUARL" className="h-auto w-56 object-contain" src="/images/logo-gladiama.png" />
+            {/* priority: logo above the fold on the login page, LCP element. next/image
+                serves a resized AVIF/WebP (~15 KB) instead of the 780 KB source PNG. */}
+            <Image alt="GLADIAMA SUARL" className="h-auto w-56 object-contain" src="/images/logo-gladiama.png" width={224} height={112} priority />
           </div>
           <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#e8712b]">Espace sécurisé</p>
           <h1 className="font-[var(--font-space-grotesk)] text-3xl font-bold tracking-tight text-[#172238]">Connexion</h1>

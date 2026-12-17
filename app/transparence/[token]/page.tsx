@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Image from "next/image";
 import { useParams } from "next/navigation";
 import { Truck } from "lucide-react";
 import { getTransparenceData } from "@/app/actions/pointage";
@@ -36,7 +37,7 @@ export default function TransparencePage() {
   return (
     <main className="min-h-dvh bg-[#f5f4f0] px-4 py-6 sm:px-8 lg:px-12 lg:py-10">
       <div className="mb-1 flex items-center gap-2">
-        <img alt="GLADIAMA" className="h-8 w-auto" src="/images/logo-gladiama.png" />
+        <Image alt="GLADIAMA" className="h-8 w-auto" src="/images/logo-gladiama.png" width={64} height={32} />
       </div>
       <h1 className="mb-1 font-[var(--font-space-grotesk)] text-2xl font-bold tracking-tight text-[#172238] sm:text-3xl">
         Rotations — {data.societeNom}

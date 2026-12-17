@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { Building2, FileText, Gauge, Home, LogOut, MapPin, ShieldCheck, Truck, Users } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -58,7 +59,7 @@ export default function Sidebar() {
   return (
     <aside className="fixed inset-y-0 left-0 hidden w-[248px] flex-col overflow-y-auto bg-[#172238] px-7 py-8 text-white lg:flex">
       <Link className="mb-10 flex items-center gap-3" href="/">
-        <img alt="GLADIAMA SUARL" className="h-auto w-40 object-contain" src="/images/logo-gladiama.png" />
+        <Image alt="GLADIAMA SUARL" className="h-auto w-40 object-contain" src="/images/logo-gladiama.png" width={160} height={80} priority />
       </Link>
 
       <nav className="space-y-2 text-sm">
