@@ -25,6 +25,11 @@ export async function GET(request: Request) {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user || !(await isUserEmailAllowed(user.email))) return NextResponse.redirect(new URL("/login", url));
+  // Connecting a mailbox is an invoicing-side action; a pointeur account
+  // has no reason to bind one. Without this check they could reach it by
+  // typing the URL and overwrite who "connected" an existing mailbox row.
+  const role = (user.app_metadata?.role as string | undefined) ?? "facturation";
+  if (role !== "dg" && role !== "facturation") return NextResponse.redirect(new URL("/", url));
 
   const config = readMicrosoftOAuthConfig();
   if (!config.ok) {

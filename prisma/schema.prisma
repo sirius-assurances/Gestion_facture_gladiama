@@ -137,6 +137,32 @@ model AppUser {
   @@schema("facturation")
 }
 
+/// Append-only hash-chained audit trail for every privileged action
+/// performed in app/actions/users.ts. Each row covers its own fields plus
+/// the previous row's hash (`prev_hash`) — rewriting or deleting a row in
+/// the middle breaks the chain and is detectable. Deliberately writes
+/// EMAILS only, never passwords or tokens.
+///
+/// UPDATE/DELETE are revoked on this table at the SQL level so even a
+/// runtime compromise of `facturation_app` can only ever append rows.
+model UserAuditEvent {
+  id            String   @id @default(uuid()) @db.Uuid
+  action        String
+  actorEmail    String   @map("actor_email")
+  targetEmail   String   @map("target_email")
+  targetRole    String?  @map("target_role")
+  beforeRole    String?  @map("before_role")
+  targetActif   Boolean? @map("target_actif")
+  beforeActif   Boolean? @map("before_actif")
+  prevHash      String   @map("prev_hash")
+  hash          String
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("user_audit_events")
+  @@schema("facturation")
+}
+
 // ============================================================
 // MODULE POINTAGE — Suivi des rotations camions aux carrières
 // ============================================================

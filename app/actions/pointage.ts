@@ -264,7 +264,10 @@ const pointeurInputSchema = z.object({
   nom: z.string().trim().min(1, "Nom requis.").max(100),
   prenom: z.string().trim().min(1, "Prénom requis.").max(100),
   telephone: z.string().trim().max(30).optional(),
-  email: z.string().trim().email("Email invalide.").max(200),
+  // Normalised to lowercase so Pointeur.email matches auth.users.email
+  // (which Supabase stores lower-case) — otherwise getPointeurFromSession
+  // would fail to find the profile for a login created with mixed case.
+  email: z.string().trim().toLowerCase().email("Email invalide.").max(200),
   role: z.enum(["POINTEUR", "DG"]),
   carriereId: z.string().min(1).optional(),
 });

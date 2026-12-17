@@ -30,8 +30,8 @@ function RevealedPassword({ email, password, onClose }: { email: string; passwor
         Mot de passe temporaire pour <span className="font-mono">{email}</span>
       </p>
       <p className="mb-3 text-xs text-[#4a6587]">
-        Transmettez-le à la personne maintenant — il ne sera plus affiché ensuite. Elle pourra le changer une fois
-        connectée.
+        Transmettez-le à la personne maintenant — il ne sera plus affiché ensuite. Il reste valide jusqu&apos;à ce
+        qu&apos;un DG le réinitialise à nouveau.
       </p>
       <div className="flex items-center gap-2">
         <code className="flex-1 rounded-lg border border-[#9ec8f0] bg-white px-3 py-2 text-sm font-mono text-[#172238]">
@@ -57,7 +57,7 @@ export default function UtilisateursPage() {
   const [nom, setNom] = useState("");
   const [prenom, setPrenom] = useState("");
   const [carriereId, setCarriereId] = useState("");
-  const [password, setPassword] = useState("");
+  const [rotatePasswordOnAdopt, setRotatePasswordOnAdopt] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [reveal, setReveal] = useState<{ email: string; password: string } | null>(null);
@@ -80,15 +80,15 @@ export default function UtilisateursPage() {
       const result = await createAppUser({
         email: email.trim(),
         role,
-        password: password.trim() || undefined,
         nom: needsProfile ? nom.trim() : undefined,
         prenom: needsProfile ? prenom.trim() : undefined,
         carriereId: needsProfile ? carriereId || undefined : undefined,
+        rotatePasswordOnAdopt,
       });
       if (result.temporaryPassword) setReveal({ email: result.email, password: result.temporaryPassword });
       if (result.profileError) setError(result.profileError);
       setEmail("");
-      setPassword("");
+      setRotatePasswordOnAdopt(false);
       setNom("");
       setPrenom("");
       setCarriereId("");
@@ -213,9 +213,17 @@ export default function UtilisateursPage() {
               )}
             </>
           )}
-          <label className="block">
-            <span className="mb-1 block text-xs font-semibold text-[#6f7885]">Mot de passe (optionnel)</span>
-            <input className={inputClass} onChange={(event) => setPassword(event.target.value)} placeholder="Généré automatiquement si vide" type="text" value={password} />
+          <label className="flex max-w-xs items-start gap-2 text-xs text-[#6f7885]">
+            <input
+              checked={rotatePasswordOnAdopt}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[#e8712b]"
+              onChange={(event) => setRotatePasswordOnAdopt(event.target.checked)}
+              type="checkbox"
+            />
+            <span>
+              Si le compte existe déjà dans Supabase, régénérer son mot de passe (sinon, son mot de passe actuel est
+              conservé — à cocher en connaissance de cause).
+            </span>
           </label>
           <button className="rounded-xl bg-[#172238] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" disabled={creating} onClick={handleCreate} type="button">
             Créer
@@ -290,10 +298,9 @@ export default function UtilisateursPage() {
       </div>
 
       <p className="mt-4 text-sm text-[#6f7885]">
-        Les comptes créés avant cette page n&apos;apparaissent ici qu&apos;une fois recréés depuis ce formulaire (même
-        email) — leur mot de passe actuel reste inchangé, seul le rôle est mis à jour, sauf si vous en saisissez un
-        nouveau volontairement. Décocher « Actif » ou supprimer coupe l&apos;accès tout de suite, même si la personne
-        est déjà connectée ailleurs — pas besoin d&apos;attendre qu&apos;elle se déconnecte elle-même.
+        Les comptes créés avant cette page n&apos;apparaissent ici qu&apos;une fois adoptés depuis ce formulaire (même
+        email) — leur mot de passe actuel est préservé par défaut, cochez la case pour en générer un nouveau. Décocher
+        « Actif » ou supprimer coupe l&apos;accès tout de suite, même si la personne est déjà connectée ailleurs.
       </p>
     </main>
   );

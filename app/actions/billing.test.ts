@@ -11,14 +11,18 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({ auth: { getUser } }),
 }));
 
-// Prisma must never be reached when requireUser() rejects. Any property
-// access throws, so a call that "leaks" past the auth guard fails loudly.
+// lib/auth/allowed-users.ts (now called from requireUser) touches
+// prisma.appUser. We whitelist that one surface and throw on anything
+// else — so "leaks" past the auth guard still fail loudly.
+const appUserFindUnique = vi.fn().mockResolvedValue(null);
+const appUserCount = vi.fn().mockResolvedValue(1); // "in effect"
 vi.mock("@/lib/prisma", () => ({
   prisma: new Proxy(
-    {},
+    { appUser: { findUnique: appUserFindUnique, count: appUserCount } } as Record<string, unknown>,
     {
-      get() {
-        throw new Error("prisma should not be called without an authenticated user");
+      get(target, key) {
+        if (key in target) return (target as Record<string, unknown>)[key as string];
+        throw new Error(`prisma.${String(key)} should not be reached when access is refused`);
       },
     },
   ),
@@ -145,5 +149,39 @@ describe("billing Server Actions without an authenticated session", () => {
   it("getInvoicePdfUrl rejects", async () => {
     const { getInvoicePdfUrl } = await import("@/app/actions/billing");
     await expect(getInvoicePdfUrl("inv-1")).rejects.toThrow("Authentification requise.");
+  });
+});
+
+// A pointeur (field tap role) now has a login — they must still be unable
+// to reach any invoice action. Without this guard (previously only
+// isUserEmailAllowed), a pointeur could type /invoices in the browser or
+// call the Server Action and read/mutate invoices.
+describe("billing Server Actions with a pointeur session", () => {
+  beforeEach(() => {
+    getUser.mockResolvedValue({
+      data: { user: { email: "p1@example.com", app_metadata: { role: "pointeur" } } },
+      error: null,
+    });
+    appUserFindUnique.mockResolvedValue({ email: "p1@example.com", actif: true });
+  });
+
+  it("getClients refuses a pointeur", async () => {
+    const { getClients } = await import("@/app/actions/billing");
+    await expect(getClients()).rejects.toThrow("Accès non autorisé.");
+  });
+
+  it("getInvoices refuses a pointeur", async () => {
+    const { getInvoices } = await import("@/app/actions/billing");
+    await expect(getInvoices()).rejects.toThrow("Accès non autorisé.");
+  });
+
+  it("updateInvoiceStatus refuses a pointeur — can't mark a facture Payée", async () => {
+    const { updateInvoiceStatus } = await import("@/app/actions/billing");
+    await expect(updateInvoiceStatus("N°1", "Payée")).rejects.toThrow("Accès non autorisé.");
+  });
+
+  it("removeInvoice refuses a pointeur — can't delete an invoice", async () => {
+    const { removeInvoice } = await import("@/app/actions/billing");
+    await expect(removeInvoice("N°1")).rejects.toThrow("Accès non autorisé.");
   });
 });

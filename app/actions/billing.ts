@@ -117,6 +117,13 @@ async function requireUser() {
   // lib/auth/allowed-users.ts for why this check exists independently of
   // Supabase's own sign-up settings.
   if (!(await isUserEmailAllowed(user.email))) throw new Error("Authentification requise.");
+  // A "pointeur" account is allowed to log in (so it can reach /pointage),
+  // but that is not the same as being allowed to read or change invoices —
+  // the field-tap role has no business here. Unset defaults to
+  // "facturation" for accounts that predate roles entirely (see
+  // lib/auth/roles.ts), which keeps those working exactly as before.
+  const role = (user.app_metadata?.role as string | undefined) ?? "facturation";
+  if (role !== "dg" && role !== "facturation") throw new Error("Accès non autorisé.");
   return user;
 }
 

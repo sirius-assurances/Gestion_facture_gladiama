@@ -69,6 +69,10 @@ export async function GET(request: Request) {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user || !(await isUserEmailAllowed(user.email))) return NextResponse.redirect(new URL("/login", url));
+  // Same check as /connect — a pointeur reaching the callback (after
+  // forcing the /connect redirect themselves) must not land a mailbox.
+  const role = (user.app_metadata?.role as string | undefined) ?? "facturation";
+  if (role !== "dg" && role !== "facturation") return NextResponse.redirect(new URL("/", url));
 
   const config = readMicrosoftOAuthConfig();
   if (!config.ok) return fail("Connexion Microsoft non configurée côté serveur.");
