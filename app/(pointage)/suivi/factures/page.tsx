@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Archive, Download, Eye, FileText, Table } from "lucide-react";
+import { Archive, Download, Eye, FileText, Mail, MessageCircle, Table } from "lucide-react";
 import { generateAndStoreFacturePointagePdf, generatePointageMonthlyReportPdf, genererFacturePointage, getFacturePointagePdfData, getFacturePointagePdfUrl, listFacturesPointage, listSocietes, setFacturePointageStatut } from "@/app/actions/pointage";
 import { downloadFacturePointagePdf, type FacturePointagePdfData } from "@/lib/pdf/pointage-generator";
 import BackLink from "@/components/layout/back-link";
 import { formatCfa } from "@/lib/format";
+import { sharePDF, openWhatsAppFallback } from "@/lib/share";
+import PointageEmailDialog from "@/components/pointage/email-dialog";
 
 type Facture = Awaited<ReturnType<typeof listFacturesPointage>>[number];
 type Societe = Awaited<ReturnType<typeof listSocietes>>[number];
@@ -40,6 +42,8 @@ export default function FacturesPage() {
   const [reportMonth, setReportMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [reportPending, setReportPending] = useState(false);
   const [reportError, setReportError] = useState("");
+  const [emailFacture, setEmailFacture] = useState<Facture | null>(null);
+  const [shareNotice, setShareNotice] = useState("");
 
   function reload() {
     listFacturesPointage().then(setFactures);
@@ -105,6 +109,36 @@ export default function FacturesPage() {
       setReportError(err instanceof Error ? err.message : "Erreur lors de la génération du rapport.");
     } finally {
       setReportPending(false);
+    }
+  }
+
+  async function handleWhatsApp(facture: Facture) {
+    try {
+      const pdfData: FacturePointagePdfData = await getFacturePointagePdfData(facture.id);
+      const fileName = `Facture_${pdfData.numeroFacture.replace(/[^a-z0-9]/gi, "_")}_${pdfData.societeNom.replace(/\s+/g, "_")}.pdf`;
+      const totalFormatted = formatCfa(pdfData.totalTtc);
+
+      const { generateFacturePointageDocument } = await import("@/lib/pdf/pointage-generator");
+      const doc = await generateFacturePointageDocument(pdfData);
+      const blob = doc.output("blob");
+
+      const result = await sharePDF(
+        blob,
+        fileName,
+        pdfData.societeNom,
+        pdfData.numeroFacture,
+        totalFormatted,
+        pdfData.periodeDebutLabel,
+        pdfData.periodeFinLabel,
+      );
+      if (result.success || result.method === "cancelled") return;
+
+      doc.save(fileName);
+      openWhatsAppFallback(fileName, pdfData.societeNom, pdfData.numeroFacture, totalFormatted, facture.societeTelephone ?? undefined);
+      setShareNotice("PDF téléchargé. Attachez-le dans votre conversation WhatsApp.");
+      setTimeout(() => setShareNotice(""), 5000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erreur lors du partage.");
     }
   }
 
@@ -287,6 +321,22 @@ export default function FacturesPage() {
                         <Archive size={13} /> {archivingId === facture.id ? "…" : "Archiver"}
                       </button>
                     )}
+                    <button
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#d9d8d1] bg-white px-3 py-1.5 text-xs font-semibold text-[#172238] hover:border-[#c5c5c5]"
+                      onClick={() => setEmailFacture(facture)}
+                      title="Envoyer par email"
+                      type="button"
+                    >
+                      <Mail size={13} /> Email
+                    </button>
+                    <button
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#25D366] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1db954]"
+                      onClick={() => handleWhatsApp(facture)}
+                      title="Envoyer via WhatsApp"
+                      type="button"
+                    >
+                      <MessageCircle size={13} /> WhatsApp
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -299,6 +349,26 @@ export default function FacturesPage() {
           </p>
         )}
       </div>
+
+      {shareNotice && (
+        <div className="fixed bottom-6 left-1/2 z-40 -translate-x-1/2 rounded-xl bg-[#172238] px-5 py-3 text-sm font-semibold text-white shadow-lg">
+          {shareNotice}
+        </div>
+      )}
+
+      {emailFacture && (
+        <PointageEmailDialog
+          factureId={emailFacture.id}
+          numeroFacture={emailFacture.numeroFacture}
+          onClose={() => setEmailFacture(null)}
+          onSent={(markedAsSent) => {
+            setEmailFacture(null);
+            setShareNotice(markedAsSent ? "Facture envoyée et marquée comme envoyée." : "Message envoyé.");
+            setTimeout(() => setShareNotice(""), 5000);
+            reload();
+          }}
+        />
+      )}
 
       {reportOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" onClick={() => !reportPending && setReportOpen(false)}>

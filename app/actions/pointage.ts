@@ -11,6 +11,7 @@ import { getUserRole, requireRole, type UserRole } from "@/lib/auth/roles";
 import { formatFrenchDate } from "@/lib/format";
 import { seedPointageData } from "@/lib/seed-pointage";
 import { generateFacturePointagePdfBuffer } from "@/lib/pdf/pointage-server";
+import { COMPANY } from "@/lib/company";
 import { generatePointageMonthlyReportPdfBuffer } from "@/lib/pdf/pointage-monthly-report-server";
 import type { PointageMonthlyReportData, PointageMonthlyReportSociete } from "@/lib/pdf/pointage-monthly-report";
 
@@ -1295,13 +1296,15 @@ export async function listFacturesPointage(input: z.infer<typeof listFacturesSch
   const filters = listFacturesSchema.parse(input);
   const factures = await prisma.facturePointage.findMany({
     where: { societeId: filters.societeId, statut: filters.statut },
-    include: { societe: { select: { nom: true } } },
+    include: { societe: { select: { nom: true, email: true, telephone: true } } },
     orderBy: { createdAt: "desc" },
   });
   return factures.map((facture) => ({
     id: facture.id,
     numeroFacture: facture.numeroFacture,
     societeNom: facture.societe.nom,
+    societeEmail: facture.societe.email,
+    societeTelephone: facture.societe.telephone,
     periodeDebut: facture.periodeDebut.toISOString().slice(0, 10),
     periodeFin: facture.periodeFin.toISOString().slice(0, 10),
     totalTtc: decimal(facture.totalTtc),
@@ -1473,4 +1476,222 @@ export async function regenererTokenTransparence(societeId: string) {
     data: { tokenTransparence: randomUUID() },
   });
   return updated.tokenTransparence;
+}
+
+// ============================================================
+// Email — envoi facture pointage
+// ============================================================
+
+import { readMailerAccounts, createTransport, formatSender } from "@/lib/email/mailer";
+import { readSignatureCard, SIGNATURE_CARD_CID, SIGNATURE_CARD_FILENAME } from "@/lib/email/signature-card";
+import { decryptToken, encryptToken } from "@/lib/oauth/crypto";
+import { readMicrosoftOAuthConfig, refreshAccessToken, sendMailViaGraph } from "@/lib/oauth/microsoft";
+import {
+  buildPointageSubject,
+  buildPointageLetter,
+  buildPointageSummary,
+  buildPointageText,
+  buildPointageHtml,
+  buildPointageAttachmentName,
+  type PointageMessageInput,
+} from "@/lib/email/pointage-message";
+import { parseRecipients } from "@/lib/email/invoice-message";
+
+export type PointageEmailDraft = {
+  accounts: { id: string; label: string }[];
+  to: string;
+  cc: string;
+  subject: string;
+  body: string;
+  summary: Array<[string, string]>;
+  attachmentName: string;
+  configured: boolean;
+  missing: string[];
+};
+
+function oauthAccountId(id: string) {
+  return `oauth:${id}`;
+}
+
+function pointageMessageInput(
+  facture: {
+    numeroFacture: string;
+    modeFacturation: string;
+    totalPetits: number;
+    totalGrands: number;
+    totalChargements: number;
+    totalTonnage: Prisma.Decimal;
+    totalHt: Prisma.Decimal;
+    totalTva: Prisma.Decimal;
+    totalTtc: Prisma.Decimal;
+    prixPetitCamion: Prisma.Decimal | null;
+    prixGrandCamion: Prisma.Decimal | null;
+    prixTonne: Prisma.Decimal | null;
+    periodeDebut: Date;
+    periodeFin: Date;
+  },
+  societeNom: string,
+  tauxTva: number,
+): PointageMessageInput {
+  const totalTva = decimal(facture.totalTva);
+  return {
+    numeroFacture: facture.numeroFacture,
+    societeNom,
+    periodeDebut: formatFrenchDate(facture.periodeDebut),
+    periodeFin: formatFrenchDate(facture.periodeFin),
+    modeFacturation: facture.modeFacturation as "ROTATION" | "TONNAGE",
+    totalPetits: facture.totalPetits,
+    totalGrands: facture.totalGrands,
+    totalChargements: facture.totalChargements,
+    totalTonnage: decimal(facture.totalTonnage),
+    totalHt: decimal(facture.totalHt),
+    totalTva,
+    totalTtc: decimal(facture.totalTtc),
+    tvaApplicable: totalTva > 0,
+    tauxTva,
+    prixPetitCamion: facture.prixPetitCamion ? decimal(facture.prixPetitCamion) : undefined,
+    prixGrandCamion: facture.prixGrandCamion ? decimal(facture.prixGrandCamion) : undefined,
+    prixTonne: facture.prixTonne ? decimal(facture.prixTonne) : undefined,
+  };
+}
+
+export async function getPointageEmailDraft(factureId: string): Promise<PointageEmailDraft> {
+  await requireRole(["dg"]);
+  const id = z.string().min(1).parse(factureId);
+  const facture = await prisma.facturePointage.findUnique({
+    where: { id },
+    include: { societe: { select: { nom: true, email: true, tauxTva: true } } },
+  });
+  if (!facture) throw new Error("Facture introuvable.");
+
+  const [mailer, oauthAccounts] = await Promise.all([
+    Promise.resolve(readMailerAccounts()),
+    prisma.oAuthAccount.findMany({ orderBy: { createdAt: "asc" } }),
+  ]);
+
+  const message = pointageMessageInput(facture, facture.societe.nom, decimal(facture.societe.tauxTva));
+
+  const accounts = [
+    ...mailer.accounts.map((account) => ({ id: account.id, label: formatSender(account.config) })),
+    ...oauthAccounts.map((account) => ({
+      id: oauthAccountId(account.id),
+      label: `${account.displayName ?? COMPANY.name} <${account.email}>`,
+    })),
+  ];
+
+  return {
+    accounts,
+    to: facture.societe.email ?? "",
+    cc: "",
+    subject: buildPointageSubject(message),
+    body: buildPointageLetter(message),
+    summary: buildPointageSummary(message),
+    attachmentName: buildPointageAttachmentName(facture.numeroFacture, facture.societe.nom),
+    configured: accounts.length > 0,
+    missing: accounts.length > 0 ? [] : mailer.missing,
+  };
+}
+
+const pointageEmailSchema = z.object({
+  factureId: z.string().min(1),
+  accountId: z.string().min(1),
+  to: z.string().email(),
+  cc: z.array(z.string().email()).default([]),
+  replyTo: z.string().email().optional(),
+  subject: z.string().min(1),
+  body: z.string().min(1),
+  markAsSent: z.boolean().default(true),
+});
+
+export async function sendPointageEmail(input: z.infer<typeof pointageEmailSchema>) {
+  if (true as boolean) throw new Error("L'envoi d'emails est temporairement désactivé — en cours de validation avec l'équipe.");
+
+  const user = await requireUser();
+  await requireRole(["dg"]);
+  const data = pointageEmailSchema.parse(input);
+
+  const facture = await prisma.facturePointage.findUnique({
+    where: { id: data.factureId },
+    include: { societe: { select: { nom: true, tauxTva: true } } },
+  });
+  if (!facture) throw new Error("Facture introuvable.");
+
+  const pdfData = await getFacturePointagePdfData(data.factureId);
+  const pdf = await generateFacturePointagePdfBuffer(pdfData);
+  const message = pointageMessageInput(facture, facture.societe.nom, decimal(facture.societe.tauxTva));
+  const attachmentName = buildPointageAttachmentName(facture.numeroFacture, facture.societe.nom);
+
+  if (data.accountId.startsWith("oauth:")) {
+    const oauthId = data.accountId.slice("oauth:".length);
+    const account = await prisma.oAuthAccount.findUnique({ where: { id: oauthId } });
+    if (!account) throw new Error("Ce compte Microsoft n'est plus connecté. Reconnectez-le.");
+
+    const config = readMicrosoftOAuthConfig();
+    if (!config.ok) throw new Error("Connexion Microsoft non configurée côté serveur.");
+
+    let accessToken: string;
+    try {
+      const storedRefreshToken = decryptToken(account.encryptedRefreshToken);
+      const refreshed = await refreshAccessToken(config.config, storedRefreshToken);
+      accessToken = refreshed.accessToken;
+      if (refreshed.refreshToken !== storedRefreshToken) {
+        await prisma.oAuthAccount.update({
+          where: { id: account.id },
+          data: { encryptedRefreshToken: encryptToken(refreshed.refreshToken) },
+        });
+      }
+    } catch (error) {
+      throw new Error(
+        `Le compte Microsoft ${account.email} a refusé le renouvellement : ` +
+          `${error instanceof Error ? error.message : "erreur inconnue"}. Reconnectez-le.`,
+      );
+    }
+
+    const signature = await readSignatureCard();
+    await sendMailViaGraph(accessToken, {
+      to: data.to,
+      cc: data.cc?.length ? data.cc : undefined,
+      replyTo: data.replyTo,
+      subject: data.subject,
+      text: buildPointageText(data.body),
+      html: buildPointageHtml(data.body),
+      attachments: [
+        { filename: attachmentName, contentBase64: pdf.toString("base64"), contentType: "application/pdf" },
+        { filename: SIGNATURE_CARD_FILENAME, contentBase64: signature.toString("base64"), contentType: "image/png", isInline: true, contentId: SIGNATURE_CARD_CID },
+      ],
+    });
+  } else {
+    const mailer = readMailerAccounts();
+    const account = mailer.accounts.find((entry) => entry.id === data.accountId);
+    if (!account) throw new Error("Adresse d'expédition invalide ou plus disponible.");
+
+    const transport = createTransport(account.config);
+    try {
+      await transport.sendMail({
+        from: formatSender(account.config),
+        to: data.to,
+        cc: data.cc?.length ? data.cc : undefined,
+        replyTo: data.replyTo || account.config.replyTo,
+        bcc: account.config.fromEmail,
+        subject: data.subject,
+        text: buildPointageText(data.body),
+        html: buildPointageHtml(data.body),
+        attachments: [
+          { filename: attachmentName, content: pdf, contentType: "application/pdf" },
+          { filename: SIGNATURE_CARD_FILENAME, content: await readSignatureCard(), contentType: "image/png", cid: SIGNATURE_CARD_CID },
+        ],
+      });
+    } catch (error) {
+      throw new Error(`Envoi refusé par le serveur : ${error instanceof Error ? error.message : "erreur inconnue"}`);
+    }
+  }
+
+  if (data.markAsSent && facture.statut !== "ENVOYEE" && facture.statut !== "PAYEE") {
+    await prisma.facturePointage.update({
+      where: { id: facture.id },
+      data: { statut: "ENVOYEE" },
+    });
+  }
+
+  return { sentTo: data.to, cc: data.cc ?? [] };
 }
