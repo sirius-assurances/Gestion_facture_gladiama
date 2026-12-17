@@ -3,8 +3,10 @@
 import { useEffect, useState } from "react";
 import { Copy, KeyRound, Plus, ShieldAlert } from "lucide-react";
 import { createAppUser, listAppUsers, resetAppUserPassword, setAppUserActive, setAppUserRole } from "@/app/actions/users";
+import { listCarrieres } from "@/app/actions/pointage";
 
 type AppUserRow = Awaited<ReturnType<typeof listAppUsers>>[number];
+type Carriere = Awaited<ReturnType<typeof listCarrieres>>[number];
 type Role = "dg" | "pointeur" | "facturation";
 
 const inputClass = "w-full rounded-lg border border-[#d9d8d1] bg-white px-3 py-2 text-sm outline-none focus:border-[#e8712b]";
@@ -48,9 +50,13 @@ function RevealedPassword({ email, password, onClose }: { email: string; passwor
 
 export default function UtilisateursPage() {
   const [users, setUsers] = useState<AppUserRow[]>([]);
+  const [carrieres, setCarrieres] = useState<Carriere[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("pointeur");
+  const [nom, setNom] = useState("");
+  const [prenom, setPrenom] = useState("");
+  const [carriereId, setCarriereId] = useState("");
   const [password, setPassword] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -59,21 +65,35 @@ export default function UtilisateursPage() {
 
   function reload() {
     listAppUsers().then(setUsers);
+    listCarrieres().then(setCarrieres);
   }
 
   useEffect(reload, []);
 
+  const needsProfile = role === "pointeur" || role === "dg";
+
   async function handleCreate() {
-    if (!email.trim() || creating) return;
+    if (!email.trim() || (needsProfile && (!nom.trim() || !prenom.trim())) || creating) return;
     setCreating(true);
     setError("");
     try {
-      const result = await createAppUser({ email: email.trim(), role, password: password.trim() || undefined });
+      const result = await createAppUser({
+        email: email.trim(),
+        role,
+        password: password.trim() || undefined,
+        nom: needsProfile ? nom.trim() : undefined,
+        prenom: needsProfile ? prenom.trim() : undefined,
+        carriereId: needsProfile ? carriereId || undefined : undefined,
+      });
       if (result.temporaryPassword) setReveal({ email: result.email, password: result.temporaryPassword });
+      if (result.profileError) setError(result.profileError);
       setEmail("");
       setPassword("");
+      setNom("");
+      setPrenom("");
+      setCarriereId("");
       setRole("pointeur");
-      setShowForm(false);
+      if (!result.profileError) setShowForm(false);
       reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erreur.");
@@ -131,8 +151,8 @@ export default function UtilisateursPage() {
 
       <p className="mb-6 flex items-start gap-2 rounded-xl border border-[#f5d59d] bg-[#fffaf1] p-4 text-sm text-[#a95b16]">
         <ShieldAlert className="mt-0.5 shrink-0" size={16} />
-        Créer un compte ici crée directement l&apos;accès de connexion et son rôle. Pour un pointeur, complétez ensuite
-        son profil (nom, prénom, carrière) dans Suivi &gt; Pointeurs — avec le même email.
+        Pour un pointeur ou un DG, ce formulaire crée en un seul geste l&apos;accès de connexion, le rôle et le profil
+        pointage (carrière incluse). Suivi &gt; Pointeurs reste disponible pour corriger la carrière plus tard.
       </p>
 
       {reveal && <RevealedPassword email={reveal.email} password={reveal.password} onClose={() => setReveal(null)} />}
@@ -151,6 +171,29 @@ export default function UtilisateursPage() {
               <option value="facturation">Facturation</option>
             </select>
           </label>
+          {needsProfile && (
+            <>
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-[#6f7885]">Prénom</span>
+                <input className={inputClass} onChange={(event) => setPrenom(event.target.value)} value={prenom} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-[#6f7885]">Nom</span>
+                <input className={inputClass} onChange={(event) => setNom(event.target.value)} value={nom} />
+              </label>
+              {role === "pointeur" && (
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold text-[#6f7885]">Carrière affectée</span>
+                  <select className={inputClass} onChange={(event) => setCarriereId(event.target.value)} value={carriereId}>
+                    <option value="">Toutes (non recommandé)</option>
+                    {carrieres.map((carriere) => (
+                      <option key={carriere.id} value={carriere.id}>{carriere.nom}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </>
+          )}
           <label className="block">
             <span className="mb-1 block text-xs font-semibold text-[#6f7885]">Mot de passe (optionnel)</span>
             <input className={inputClass} onChange={(event) => setPassword(event.target.value)} placeholder="Généré automatiquement si vide" type="text" value={password} />

@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth/roles";
 import { createClient as createSupabaseServerClient } from "@/lib/supabase/server";
+import { createPointeur } from "@/app/actions/pointage";
 
 // ============================================================
 // Gestion des comptes & rôles — DG uniquement.
@@ -12,9 +13,10 @@ import { createClient as createSupabaseServerClient } from "@/lib/supabase/serve
 // Avant ceci, créer un compte pointeur demandait trois étapes manuelles
 // hors de l'app : créer le compte dans le dashboard Supabase, lancer
 // scripts/set-user-role.ts pour poser le rôle, puis l'ajouter dans
-// Suivi > Pointeurs. Ici, createAppUser fait les deux premières étapes en
-// un seul geste — Suivi > Pointeurs reste l'endroit où on complète le
-// profil pointage (carrière, nom/prénom) pour un compte qui existe déjà.
+// Suivi > Pointeurs (nom, prénom, carrière). createAppUser fait les trois
+// en un seul geste pour dg/pointeur — Suivi > Pointeurs reste disponible
+// séparément pour compléter ou corriger le profil d'un compte qui existe
+// déjà (créé avant cette page, ou dont le profil a échoué à la création).
 // ============================================================
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -98,12 +100,21 @@ export async function createAppUser(input: {
   email: string;
   role: "dg" | "pointeur" | "facturation";
   password?: string;
+  // For role "dg" / "pointeur" only — creates the pointage profile (see
+  // app/actions/pointage.ts createPointeur) in the same step, carrière
+  // included, instead of a second manual visit to Suivi > Pointeurs.
+  nom?: string;
+  prenom?: string;
+  carriereId?: string;
 }) {
   await requireRole(["dg"]);
   const email = emailSchema.parse(input.email);
   const role = roleSchema.parse(input.role);
   if (input.password !== undefined && input.password.trim().length > 0 && input.password.trim().length < 8) {
     throw new Error("Le mot de passe doit faire au moins 8 caractères.");
+  }
+  if (role !== "facturation" && (!input.nom?.trim() || !input.prenom?.trim())) {
+    throw new Error("Nom et prénom requis pour un compte DG ou pointeur.");
   }
 
   const existingRow = await prisma.appUser.findUnique({ where: { email } });
@@ -138,6 +149,31 @@ export async function createAppUser(input: {
   }
 
   await prisma.appUser.create({ data: { email, role, actif: true, supabaseUserId } });
+
+  if (role === "facturation") return { email, role, temporaryPassword };
+
+  // The login account exists and works at this point regardless of what
+  // happens below — only the pointage profile (carrière assignment
+  // included) remains. Surface a failure here distinctly so the DG knows
+  // to finish it in Suivi > Pointeurs rather than assuming nothing worked.
+  try {
+    await createPointeur({
+      nom: input.nom!.trim(),
+      prenom: input.prenom!.trim(),
+      email,
+      role: role === "dg" ? "DG" : "POINTEUR",
+      carriereId: input.carriereId || undefined,
+    });
+  } catch (err) {
+    return {
+      email,
+      role,
+      temporaryPassword,
+      profileError:
+        (err instanceof Error ? err.message : "Erreur inconnue.") +
+        " — le compte de connexion a bien été créé, complétez le profil dans Suivi > Pointeurs.",
+    };
+  }
 
   return { email, role, temporaryPassword };
 }
