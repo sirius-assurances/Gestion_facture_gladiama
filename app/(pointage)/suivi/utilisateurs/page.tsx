@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Copy, KeyRound, Plus, ShieldAlert } from "lucide-react";
-import { createAppUser, listAppUsers, resetAppUserPassword, setAppUserActive, setAppUserRole } from "@/app/actions/users";
+import { Copy, KeyRound, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { createAppUser, deleteAppUser, listAppUsers, resetAppUserPassword, setAppUserActive, setAppUserRole } from "@/app/actions/users";
 import { listCarrieres } from "@/app/actions/pointage";
 
 type AppUserRow = Awaited<ReturnType<typeof listAppUsers>>[number];
@@ -140,6 +140,25 @@ export default function UtilisateursPage() {
     }
   }
 
+  async function handleDelete(id: string, userEmail: string) {
+    if (
+      !confirm(
+        `Supprimer définitivement le compte de ${userEmail} ? La personne sera déconnectée immédiatement et ne pourra plus se reconnecter. Son profil pointage (carrière, historique) n'est pas touché.`,
+      )
+    )
+      return;
+    setBusyId(id);
+    setError("");
+    try {
+      await deleteAppUser(id);
+      reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erreur.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return (
     <main className="min-h-dvh bg-[#f5f4f0] px-4 py-5 sm:px-8 lg:px-12 lg:py-10">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -239,18 +258,29 @@ export default function UtilisateursPage() {
                     className="h-4 w-4 accent-[#e8712b] disabled:opacity-60"
                     disabled={busyId === user.id}
                     onChange={(event) => handleToggleActive(user.id, event.target.checked)}
+                    title="Décoché = déconnecté et bloqué immédiatement, sans suppression."
                     type="checkbox"
                   />
                 </td>
                 <td className="px-4 py-3">
-                  <button
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e3dd] px-3 py-1.5 text-xs font-semibold text-[#172238] hover:border-[#d9d8d1] disabled:opacity-60"
-                    disabled={busyId === user.id}
-                    onClick={() => handleResetPassword(user.id, user.email)}
-                    type="button"
-                  >
-                    <KeyRound size={13} /> Réinitialiser le mot de passe
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e3dd] px-3 py-1.5 text-xs font-semibold text-[#172238] hover:border-[#d9d8d1] disabled:opacity-60"
+                      disabled={busyId === user.id}
+                      onClick={() => handleResetPassword(user.id, user.email)}
+                      type="button"
+                    >
+                      <KeyRound size={13} /> Mot de passe
+                    </button>
+                    <button
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#f3c9c9] px-3 py-1.5 text-xs font-semibold text-[#a33a3a] hover:border-[#e5a0a0] disabled:opacity-60"
+                      disabled={busyId === user.id}
+                      onClick={() => handleDelete(user.id, user.email)}
+                      type="button"
+                    >
+                      <Trash2 size={13} /> Supprimer
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -262,7 +292,8 @@ export default function UtilisateursPage() {
       <p className="mt-4 text-sm text-[#6f7885]">
         Les comptes créés avant cette page n&apos;apparaissent ici qu&apos;une fois recréés depuis ce formulaire (même
         email) — leur mot de passe actuel reste inchangé, seul le rôle est mis à jour, sauf si vous en saisissez un
-        nouveau volontairement.
+        nouveau volontairement. Décocher « Actif » ou supprimer coupe l&apos;accès tout de suite, même si la personne
+        est déjà connectée ailleurs — pas besoin d&apos;attendre qu&apos;elle se déconnecte elle-même.
       </p>
     </main>
   );

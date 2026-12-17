@@ -206,7 +206,44 @@ export async function setAppUserActive(id: string, actif: boolean) {
     }
   }
 
+  // Two independent layers, so deactivating actually disconnects rather
+  // than just hiding the account: lib/auth/allowed-users.ts rejects this
+  // email on the person's very next request (proxy.ts re-checks it on
+  // every navigation) — but their already-issued token could otherwise
+  // still refresh for up to an hour. Banning at Supabase too closes that
+  // gap; `ban_duration: "none"` lifts it again on reactivation.
+  if (row.supabaseUserId) {
+    await adminFetch(`/users/${row.supabaseUserId}`, {
+      method: "PUT",
+      body: JSON.stringify({ ban_duration: actif ? "none" : "876000h" }),
+    });
+  }
+
   await prisma.appUser.update({ where: { id: row.id }, data: { actif } });
+}
+
+/**
+ * Permanently removes the login — the Supabase Auth account (if any) and
+ * this table's row. Deliberately leaves the pointage profile (pointage.
+ * Pointeur, see Suivi > Pointeurs) untouched: that profile carries the
+ * carrière assignment and every rotation this person recorded, which
+ * stays meaningful (and attributable) even once they can no longer log
+ * in — deactivate it there separately if it should stop being usable too.
+ */
+export async function deleteAppUser(id: string) {
+  await requireRole(["dg"]);
+  const row = await prisma.appUser.findUnique({ where: { id: idSchema.parse(id) } });
+  if (!row) throw new Error("Compte introuvable.");
+
+  const email = await currentUserEmail();
+  if (email && email.toLowerCase() === row.email) {
+    throw new Error("Vous ne pouvez pas supprimer votre propre compte.");
+  }
+
+  if (row.supabaseUserId) {
+    await adminFetch(`/users/${row.supabaseUserId}`, { method: "DELETE" });
+  }
+  await prisma.appUser.delete({ where: { id: row.id } });
 }
 
 export async function resetAppUserPassword(id: string) {
