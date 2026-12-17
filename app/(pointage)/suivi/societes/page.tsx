@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Check, Link2, Plus, RefreshCw, Save } from "lucide-react";
 import { createSociete, lancerSeedPointage, listSocietes, regenererTokenTransparence, setSocieteActive, updateSociete } from "@/app/actions/pointage";
+import BackLink from "@/components/layout/back-link";
 
 type Societe = Awaited<ReturnType<typeof listSocietes>>[number];
 
@@ -186,6 +187,7 @@ export default function SocietesPage() {
 
   return (
     <main className="min-h-dvh bg-[#f5f4f0] px-4 py-5 sm:px-8 lg:px-12 lg:py-10">
+      <BackLink className="mb-4" href="/suivi" />
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-[var(--font-space-grotesk)] text-2xl font-bold tracking-tight text-[#172238] sm:text-3xl">Sociétés</h1>
         <div className="flex gap-3">

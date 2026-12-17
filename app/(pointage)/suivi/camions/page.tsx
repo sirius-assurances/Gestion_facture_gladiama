@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { createCamion, listCamions, listSocietes, setCamionActive } from "@/app/actions/pointage";
+import BackLink from "@/components/layout/back-link";
 
 type Camion = Awaited<ReturnType<typeof listCamions>>[number];
 type Societe = Awaited<ReturnType<typeof listSocietes>>[number];
@@ -46,6 +47,7 @@ export default function CamionsPage() {
 
   return (
     <main className="min-h-dvh bg-[#f5f4f0] px-4 py-5 sm:px-8 lg:px-12 lg:py-10">
+      <BackLink className="mb-4" href="/suivi" />
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-[var(--font-space-grotesk)] text-2xl font-bold tracking-tight text-[#172238] sm:text-3xl">Camions</h1>
         <button

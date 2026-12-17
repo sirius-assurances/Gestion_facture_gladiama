@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Copy, KeyRound, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { createAppUser, deleteAppUser, listAppUsers, resetAppUserPassword, setAppUserActive, setAppUserRole } from "@/app/actions/users";
 import { listCarrieres } from "@/app/actions/pointage";
+import BackLink from "@/components/layout/back-link";
 
 type AppUserRow = Awaited<ReturnType<typeof listAppUsers>>[number];
 type Carriere = Awaited<ReturnType<typeof listCarrieres>>[number];
@@ -161,6 +162,7 @@ export default function UtilisateursPage() {
 
   return (
     <main className="min-h-dvh bg-[#f5f4f0] px-4 py-5 sm:px-8 lg:px-12 lg:py-10">
+      <BackLink className="mb-4" href="/suivi" />
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-[var(--font-space-grotesk)] text-2xl font-bold tracking-tight text-[#172238] sm:text-3xl">Utilisateurs</h1>
         <button className="inline-flex items-center gap-2 rounded-xl bg-[#e8712b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#d86322]" onClick={() => setShowForm(!showForm)} type="button">

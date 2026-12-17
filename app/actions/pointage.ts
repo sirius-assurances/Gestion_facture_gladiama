@@ -536,7 +536,11 @@ export async function enregistrerRotation(input: z.infer<typeof rotationInputSch
 export async function getRotationFormOptions() {
   const pointeur = await getPointeurFromSession();
   const today = startOfDay(new Date());
-  const [camions, carrieres, rotationsAujourdhui] = await Promise.all([
+  // Tout en parallèle — le 4ᵉ lookup "nom de la carrière fixe" vivait
+  // après le Promise.all avant, ce qui ajoutait un aller-retour Postgres
+  // pour chaque ouverture de l'écran de pointage (critique sur 2G/3G
+  // en carrière).
+  const [camions, carrieres, rotationsAujourdhui, carriereFixeRow] = await Promise.all([
     prisma.camion.findMany({
       where: { actif: true },
       include: { societe: { select: { nom: true, actif: true } } },
@@ -551,6 +555,9 @@ export async function getRotationFormOptions() {
       select: { camionId: true, dateRotation: true },
       orderBy: { dateRotation: "desc" },
     }),
+    pointeur.carriereId
+      ? prisma.carriere.findUnique({ where: { id: pointeur.carriereId }, select: { nom: true } })
+      : Promise.resolve(null),
   ]);
 
   const dernierPassage = new Map<string, string>();
@@ -565,9 +572,7 @@ export async function getRotationFormOptions() {
 
   return {
     pointeurNom: `${pointeur.prenom} ${pointeur.nom}`,
-    carriereFixe: pointeur.carriereId
-      ? (await prisma.carriere.findUnique({ where: { id: pointeur.carriereId } }))?.nom
-      : undefined,
+    carriereFixe: carriereFixeRow?.nom,
     carriereId: pointeur.carriereId ?? undefined,
     carrieres: carrieres.map((carriere) => ({ id: carriere.id, nom: carriere.nom })),
     camions: camions
@@ -903,16 +908,32 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
     ...(parsed?.carriereId ? { carriereId: parsed.carriereId } : {}),
   };
 
-  const [rotationsJour, societes, facturesEnAttente, pointeursActifs, topCamionsRaw, pointeursAlertes] = await Promise.all([
-    prisma.rotation.findMany({
-      where: rotationWhere,
-      include: {
-        camion: true,
-        societe: { select: { nom: true } },
-        carriere: { select: { nom: true } },
-        pointeur: { select: { nom: true, prenom: true } },
-      },
-      orderBy: { dateRotation: "desc" },
+  // Avant ce refactor : `findMany` sans limite avec 4 jointures sur TOUTE
+  // la période (jusqu'à un mois en vue "Mois"), rafraîchi toutes les 60 s
+  // + à chaque Realtime, juste pour compter petits/grands par société. Avec
+  // 20 pointeurs × 10 rotations/j × 30 j = 6 000 lignes jointes à chaque
+  // tick. On garde un findMany borné à 15 pour "Dernières rotations"
+  // (petit affichage), et on compte par groupBy côté SQL pour tout le reste.
+  const [
+    comptesSocietePetits,
+    comptesSocieteGrands,
+    societes,
+    facturesEnAttente,
+    pointeursActifs,
+    topCamionsRaw,
+    pointeursAlertes,
+    dernieresRotationsRaw,
+    totalRotationsAgg,
+  ] = await Promise.all([
+    prisma.rotation.groupBy({
+      by: ["societeId"],
+      where: { ...rotationWhere, camion: { type: "PETIT" } },
+      _count: { _all: true },
+    }),
+    prisma.rotation.groupBy({
+      by: ["societeId"],
+      where: { ...rotationWhere, camion: { type: "GRAND" } },
+      _count: { _all: true },
     }),
     prisma.societe.findMany({ where: { actif: true } }),
     prisma.rotation.groupBy({
@@ -937,31 +958,44 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
       select: { id: true, nom: true, prenom: true, alerteAppareilAt: true, alerteAppareilInfo: true },
       orderBy: { alerteAppareilAt: "desc" },
     }),
+    prisma.rotation.findMany({
+      where: rotationWhere,
+      select: {
+        id: true,
+        dateRotation: true,
+        camion: { select: { matricule: true } },
+        societe: { select: { nom: true } },
+        carriere: { select: { nom: true } },
+        pointeur: { select: { nom: true, prenom: true } },
+      },
+      orderBy: { dateRotation: "desc" },
+      take: 15,
+    }),
+    prisma.rotation.aggregate({
+      where: rotationWhere,
+      _count: { _all: true },
+    }),
   ]);
 
-  const parSociete = new Map<string, { petits: number; grands: number }>();
-  for (const rotation of rotationsJour) {
-    const entry = parSociete.get(rotation.societeId) ?? { petits: 0, grands: 0 };
-    if (rotation.camion.type === "PETIT") entry.petits += 1;
-    else entry.grands += 1;
-    parSociete.set(rotation.societeId, entry);
-  }
+  const petitsMap = new Map(comptesSocietePetits.map((row) => [row.societeId, row._count._all]));
+  const grandsMap = new Map(comptesSocieteGrands.map((row) => [row.societeId, row._count._all]));
 
   let chiffreAffaires = 0;
   const detailSocietes = societes.map((societe) => {
-    const counts = parSociete.get(societe.id) ?? { petits: 0, grands: 0 };
-    const chargements = counts.petits + counts.grands;
+    const petits = petitsMap.get(societe.id) ?? 0;
+    const grands = grandsMap.get(societe.id) ?? 0;
+    const chargements = petits + grands;
     const prixPetit = Number(societe.prixPetitCamion ?? 0);
     const prixGrand = Number(societe.prixGrandCamion ?? 0);
-    const montantPetits = counts.petits * prixPetit;
-    const montantGrands = counts.grands * prixGrand;
+    const montantPetits = petits * prixPetit;
+    const montantGrands = grands * prixGrand;
     const montant = montantPetits + montantGrands;
     chiffreAffaires += montant;
     return {
       societeId: societe.id,
       nom: societe.nom,
-      petits: counts.petits,
-      grands: counts.grands,
+      petits,
+      grands,
       chargements,
       prixPetit,
       prixGrand,
@@ -972,11 +1006,18 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
     };
   });
 
-  // Pointeur activity
+  // Résolution des noms de pointeurs/camions — en une seule paire d'allers-
+  // retours parallèles, plutôt que séquentiellement.
   const pointeurIds = pointeursActifs.map((p) => p.pointeurId);
-  const pointeurRecords = pointeurIds.length > 0
-    ? await prisma.pointeur.findMany({ where: { id: { in: pointeurIds } }, select: { id: true, nom: true, prenom: true } })
-    : [];
+  const camionIds = topCamionsRaw.map((c) => c.camionId);
+  const [pointeurRecords, camionRecords] = await Promise.all([
+    pointeurIds.length > 0
+      ? prisma.pointeur.findMany({ where: { id: { in: pointeurIds } }, select: { id: true, nom: true, prenom: true } })
+      : Promise.resolve([]),
+    camionIds.length > 0
+      ? prisma.camion.findMany({ where: { id: { in: camionIds } }, select: { id: true, matricule: true, type: true } })
+      : Promise.resolve([]),
+  ]);
   const pointeurMap = new Map(pointeurRecords.map((p) => [p.id, p]));
   const activitePointeurs = pointeursActifs
     .map((p) => {
@@ -985,11 +1026,6 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
     })
     .sort((a, b) => b.rotations - a.rotations);
 
-  // Top camions
-  const camionIds = topCamionsRaw.map((c) => c.camionId);
-  const camionRecords = camionIds.length > 0
-    ? await prisma.camion.findMany({ where: { id: { in: camionIds } }, select: { id: true, matricule: true, type: true } })
-    : [];
   const camionMap = new Map(camionRecords.map((c) => [c.id, c]));
   const topCamions = topCamionsRaw.map((c) => {
     const rec = camionMap.get(c.camionId);
@@ -1011,7 +1047,7 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
   return {
     dateDebut: dateFrom.toISOString().slice(0, 10),
     dateFin: new Date(dateTo.getTime() - 86400000).toISOString().slice(0, 10),
-    totalChargements: rotationsJour.length,
+    totalChargements: totalRotationsAgg._count._all,
     chiffreAffaires,
     parSociete: detailSocietes,
     alertesAppareil: pointeursAlertes.map((p) => ({
@@ -1020,7 +1056,7 @@ export async function getPointageDashboard(filters?: z.infer<typeof dashboardFil
       heure: p.alerteAppareilAt!.toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
       deviceInfo: p.alerteAppareilInfo ?? undefined,
     })),
-    dernieresRotations: rotationsJour.slice(0, 15).map((rotation) => ({
+    dernieresRotations: dernieresRotationsRaw.map((rotation) => ({
       id: rotation.id,
       matricule: rotation.camion.matricule,
       societeNom: rotation.societe.nom,

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Plus, Save } from "lucide-react";
 import { createCarriere, listCarrieres, setCarriereActive, updateCarriere } from "@/app/actions/pointage";
+import BackLink from "@/components/layout/back-link";
 
 type Carriere = Awaited<ReturnType<typeof listCarrieres>>[number];
 
@@ -63,6 +64,7 @@ export default function CarrieresPage() {
 
   return (
     <main className="min-h-dvh bg-[#f5f4f0] px-4 py-5 sm:px-8 lg:px-12 lg:py-10">
+      <BackLink className="mb-4" href="/suivi" />
       <div className="mb-6 flex items-center justify-between">
         <h1 className="font-[var(--font-space-grotesk)] text-2xl font-bold tracking-tight text-[#172238] sm:text-3xl">Carrières</h1>
         <button className="inline-flex items-center gap-2 rounded-xl bg-[#e8712b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#d86322]" onClick={() => setShowForm(!showForm)} type="button">
